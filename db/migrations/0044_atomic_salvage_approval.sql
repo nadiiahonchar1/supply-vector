@@ -213,6 +213,8 @@ DECLARE
     v_old_remaining BIGINT;
 
     v_other_reserved BIGINT;
+    v_block_reserved BIGINT;
+    v_inspection_reserved BIGINT;
     v_total_reserved_after BIGINT;
 
     v_independent_blocked BIGINT;
@@ -262,6 +264,12 @@ BEGIN
     END IF;
 
     IF TG_OP = 'UPDATE' THEN
+        IF NEW.reserved_quantity < OLD.reserved_quantity
+           OR NEW.consumed_quantity < OLD.consumed_quantity
+           OR NEW.released_quantity < OLD.released_quantity THEN
+            RAISE EXCEPTION 'RESERVATION_COUNTERS_CANNOT_DECREASE';
+        END IF;
+
         v_old_remaining :=
             OLD.reserved_quantity::BIGINT
             - OLD.consumed_quantity::BIGINT
@@ -305,7 +313,6 @@ BEGIN
         RAISE EXCEPTION 'INVALID_INDEPENDENT_BLOCK_BALANCE';
     END IF;
 
-    
     v_physical_available :=
         v_inventory.quantity::BIGINT
         - v_inventory.blocked_quantity::BIGINT
@@ -340,13 +347,9 @@ BEGIN
                 'RESERVATION_NOT_ALLOWED_FOR_CLOSED_STORAGE_POINT';
         END IF;
 
-        IF TG_OP = 'UPDATE' THEN
-            IF NEW.reserved_quantity < OLD.reserved_quantity
-               OR NEW.consumed_quantity < OLD.consumed_quantity
-               OR NEW.released_quantity < OLD.released_quantity
-               OR v_new_remaining > v_old_remaining THEN
-                RAISE EXCEPTION 'INVALID_CLOSED_POINT_RESERVATION_UPDATE';
-            END IF;
+        IF TG_OP = 'UPDATE'
+           AND v_new_remaining > v_old_remaining THEN
+            RAISE EXCEPTION 'CLOSED_POINT_RESERVATION_CANNOT_INCREASE';
         END IF;
 
         SELECT
@@ -396,14 +399,29 @@ BEGIN
             ),
             0
         )
-        INTO v_other_reserved
+        INTO v_block_reserved
         FROM inventory_reservations r
         JOIN transfer_request_sources trs
             ON trs.id = r.transfer_request_source_id
-        JOIN transfer_requests tr
-            ON tr.id = trs.transfer_request_id
         WHERE trs.closure_block_id = v_closure.id
-          AND tr.status <> 'cancelled'
+          AND (
+              TG_OP = 'INSERT'
+              OR r.id <> NEW.id
+          );
+        
+        SELECT COALESCE(
+            SUM(
+                r.reserved_quantity::BIGINT
+                - r.consumed_quantity::BIGINT
+                - r.released_quantity::BIGINT
+            ),
+            0
+        )
+        INTO v_inspection_reserved
+        FROM inventory_reservations r
+        JOIN transfer_request_sources trs
+            ON trs.id = r.transfer_request_source_id
+        WHERE trs.closure_inspection_id = v_inspection.id
           AND (
               TG_OP = 'INSERT'
               OR r.id <> NEW.id
@@ -412,7 +430,7 @@ BEGIN
         v_block_available :=
             v_closure.initial_quantity::BIGINT
             - v_closure.released_quantity::BIGINT
-            - v_other_reserved;
+            - v_block_reserved;
 
         SELECT COALESCE(SUM(m.quantity), 0)
         INTO v_inspection_available
@@ -423,7 +441,7 @@ BEGIN
         v_inspection_available :=
             v_inspection.suitable_quantity::BIGINT
             - v_inspection_available
-            - v_other_reserved;
+            - v_inspection_reserved;
 
         IF v_block_available < 0
            OR v_inspection_available < 0 THEN
@@ -438,7 +456,6 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    
     v_closure_blocked :=
         get_storage_point_closure_blocked_quantity(
             v_inventory.storage_point_id,
