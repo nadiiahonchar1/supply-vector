@@ -1,122 +1,104 @@
 -- =========================================================
--- 1. CLARIFICATION OF THE REASONS FOR INDEPENDET BLOCKING
+-- 1. REQUIRE OPERATION KEYS FOR NEW INVENTORY BLOCKS
 -- =========================================================
 
-ALTER TABLE inventory_blocks
-  ADD COLUMN IF NOT EXISTS reason TEXT;
+CREATE OR REPLACE FUNCTION validate_inventory_block_insert()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.operation_key IS NULL THEN
+        RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
+    END IF;
 
-ALTER TABLE inventory_blocks
-  ADD COLUMN IF NOT EXISTS comment TEXT;
+    IF NEW.initial_quantity IS NULL
+       OR NEW.initial_quantity <= 0 THEN
+        RAISE EXCEPTION 'INVALID_INITIAL_BLOCK_QUANTITY';
+    END IF;
 
-ALTER TABLE inventory_blocks
-  ADD COLUMN IF NOT EXISTS created_by UUID
-    REFERENCES users(id);
+    IF NEW.unblocked_quantity IS NULL
+       OR NEW.unblocked_quantity <> 0 THEN
+        RAISE EXCEPTION 'INVALID_INITIAL_UNBLOCKED_QUANTITY';
+    END IF;
 
-ALTER TABLE inventory_blocks
-  ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ
-    NOT NULL DEFAULT NOW();
+    IF NEW.reason IS NULL
+       OR NEW.reason NOT IN (
+           'damage',
+           'suspected_damage',
+           'loss',
+           'other'
+       ) THEN
+        RAISE EXCEPTION 'INVALID_INVENTORY_BLOCK_REASON';
+    END IF;
 
-ALTER TABLE inventory_blocks
-  ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ
-    NOT NULL DEFAULT NOW();
+    IF NEW.reason = 'other'
+       AND NULLIF(BTRIM(NEW.comment), '') IS NULL THEN
+        RAISE EXCEPTION 'INVENTORY_BLOCK_COMMENT_REQUIRED';
+    END IF;
 
-ALTER TABLE inventory_blocks
-  ADD CONSTRAINT inventory_blocks_reason_check
-  CHECK (
-    reason IS NULL
-    OR reason IN (
-      'damage',
-      'suspected_damage',
-      'loss',
-      'other'
-    )
-  );
+    IF NEW.comment IS NOT NULL
+       AND LENGTH(NEW.comment) > 2000 THEN
+        RAISE EXCEPTION 'INVENTORY_BLOCK_COMMENT_TOO_LONG';
+    END IF;
 
-ALTER TABLE inventory_blocks
-  ADD CONSTRAINT inventory_blocks_comment_check
-  CHECK (
-    comment IS NULL
-    OR LENGTH(comment) <= 2000
-  );
+    RETURN NEW;
+END;
+$$;
 
-ALTER TABLE inventory_blocks
-  ADD CONSTRAINT inventory_blocks_other_reason_comment_check
-  CHECK (
-    reason IS DISTINCT FROM 'other'
-    OR (
-      comment IS NOT NULL
-      AND LENGTH(TRIM(comment)) > 0
-    )
-  );
+DROP TRIGGER IF EXISTS inventory_blocks_insert_guard
+ON inventory_blocks;
 
-
--- =========================================================
--- 2. INDEPENDENT BLOCKING MOVEMENT LOG
--- =========================================================
-
-CREATE TABLE inventory_block_movements (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-
-  inventory_block_id UUID NOT NULL
-    REFERENCES inventory_blocks(id),
-
-  movement_type TEXT NOT NULL,
-
-  quantity INTEGER NOT NULL,
-
-  reason TEXT,
-
-  comment TEXT,
-
-  created_by UUID NOT NULL
-    REFERENCES users(id),
-
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-
-  CONSTRAINT inventory_block_movement_type_check
-    CHECK (
-      movement_type IN ('block', 'unblock')
-    ),
-
-  CONSTRAINT inventory_block_movement_quantity_check
-    CHECK (quantity > 0),
-
-  CONSTRAINT inventory_block_movement_reason_check
-    CHECK (
-      reason IS NULL
-      OR reason IN (
-        'damage',
-        'suspected_damage',
-        'loss',
-        'other'
-      )
-    ),
-
-  CONSTRAINT inventory_block_movement_comment_check
-    CHECK (
-      comment IS NULL
-      OR LENGTH(comment) <= 2000
-    ),
-
-  CONSTRAINT inventory_block_movement_other_reason_check
-    CHECK (
-      reason IS DISTINCT FROM 'other'
-      OR (
-        comment IS NOT NULL
-        AND LENGTH(TRIM(comment)) > 0
-      )
-    )
-);
-
-CREATE INDEX inventory_block_movements_history_idx
-  ON inventory_block_movements(
-    inventory_block_id,
-    created_at DESC
-  );
+CREATE TRIGGER inventory_blocks_insert_guard
+BEFORE INSERT
+ON inventory_blocks
+FOR EACH ROW
+EXECUTE FUNCTION validate_inventory_block_insert();
 
 
 -- =========================================================
--- 3. IMMUTABILITY OF THE JOURNAL
+-- 2. PROTECT INVENTORY BLOCK RECORDS
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION validate_inventory_block_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'INVENTORY_BLOCK_CANNOT_BE_DELETED';
+    END IF;
+
+    IF NEW.inventory_id IS DISTINCT FROM OLD.inventory_id
+       OR NEW.reason IS DISTINCT FROM OLD.reason
+       OR NEW.initial_quantity IS DISTINCT FROM OLD.initial_quantity
+       OR NEW.created_by IS DISTINCT FROM OLD.created_by
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at
+       OR NEW.comment IS DISTINCT FROM OLD.comment
+       OR NEW.operation_key IS DISTINCT FROM OLD.operation_key THEN
+        RAISE EXCEPTION 'INVENTORY_BLOCK_METADATA_IS_IMMUTABLE';
+    END IF;
+
+    IF NEW.unblocked_quantity < OLD.unblocked_quantity
+       OR NEW.unblocked_quantity > NEW.initial_quantity THEN
+        RAISE EXCEPTION 'INVALID_INVENTORY_BLOCK_RELEASE_QUANTITY';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS inventory_blocks_mutation_guard
+ON inventory_blocks;
+
+CREATE TRIGGER inventory_blocks_mutation_guard
+BEFORE UPDATE OR DELETE
+ON inventory_blocks
+FOR EACH ROW
+EXECUTE FUNCTION validate_inventory_block_mutation();
+
+
+-- =========================================================
+-- 3. MAKE INVENTORY BLOCK MOVEMENT JOURNAL IMMUTABLE
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION prevent_inventory_block_movement_mutation()
@@ -124,10 +106,12 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
-  RAISE EXCEPTION
-    'Журнал незалежних блокувань є незмінним';
+    RAISE EXCEPTION 'INVENTORY_BLOCK_MOVEMENT_IS_IMMUTABLE';
 END;
 $$;
+
+DROP TRIGGER IF EXISTS inventory_block_movements_immutable
+ON inventory_block_movements;
 
 CREATE TRIGGER inventory_block_movements_immutable
 BEFORE UPDATE OR DELETE
@@ -137,72 +121,7 @@ EXECUTE FUNCTION prevent_inventory_block_movement_mutation();
 
 
 -- =========================================================
--- 4. BLOCKING RESIDUE CONTROL
--- =========================================================
-
-CREATE OR REPLACE FUNCTION validate_inventory_block_quantities()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  v_inventory RECORD;
-  v_active_blocks BIGINT;
-BEGIN
-  SELECT
-    i.id,
-    i.quantity,
-    i.blocked_quantity
-  INTO v_inventory
-  FROM inventory i
-  WHERE i.id = NEW.inventory_id
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Залишок товару не знайдено';
-  END IF;
-
-  IF NEW.initial_quantity <= 0 THEN
-    RAISE EXCEPTION
-      'Початкова кількість блокування має бути більшою за нуль';
-  END IF;
-
-  IF NEW.unblocked_quantity < 0
-     OR NEW.unblocked_quantity > NEW.initial_quantity THEN
-    RAISE EXCEPTION
-      'Некоректна кількість розблокованого товару';
-  END IF;
-
-  SELECT COALESCE(
-    SUM(b.initial_quantity - b.unblocked_quantity),
-    0
-  )
-  INTO v_active_blocks
-  FROM inventory_blocks b
-  WHERE b.inventory_id = NEW.inventory_id
-    AND b.id <> NEW.id;
-
-  v_active_blocks := v_active_blocks
-    + NEW.initial_quantity
-    - NEW.unblocked_quantity;
-
-  IF v_active_blocks > v_inventory.quantity THEN
-    RAISE EXCEPTION
-      'Сумарна кількість незалежно заблокованого товару перевищує фізичний залишок';
-  END IF;
-
-  RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER inventory_blocks_quantity_guard
-BEFORE INSERT OR UPDATE
-ON inventory_blocks
-FOR EACH ROW
-EXECUTE FUNCTION validate_inventory_block_quantities();
-
-
--- =========================================================
--- 5. MOVEMENT LOG CONTROL
+-- 4. VALIDATE INVENTORY BLOCK MOVEMENT INSERTION
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION validate_inventory_block_movement()
@@ -210,34 +129,97 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 DECLARE
-  v_block RECORD;
-  v_total_blocked BIGINT;
+    v_block RECORD;
+    v_existing_block_count BIGINT;
 BEGIN
-  SELECT
-    b.id,
-    b.initial_quantity,
-    b.unblocked_quantity,
-    b.inventory_id
-  INTO v_block
-  FROM inventory_blocks b
-  WHERE b.id = NEW.inventory_block_id
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Блокування не знайдено';
-  END IF;
-
-  IF NEW.movement_type = 'unblock' THEN
-    IF NEW.quantity >
-       v_block.initial_quantity - v_block.unblocked_quantity THEN
-      RAISE EXCEPTION
-        'Кількість розблокування перевищує активне блокування';
+    IF NEW.block_id IS NULL THEN
+        RAISE EXCEPTION 'INVENTORY_BLOCK_REQUIRED';
     END IF;
-  END IF;
 
-  RETURN NEW;
+    IF NEW.quantity IS NULL OR NEW.quantity <= 0 THEN
+        RAISE EXCEPTION 'INVALID_INVENTORY_BLOCK_MOVEMENT_QUANTITY';
+    END IF;
+
+    IF NEW.created_by IS NULL THEN
+        RAISE EXCEPTION 'INVENTORY_BLOCK_MOVEMENT_ACTOR_REQUIRED';
+    END IF;
+
+    IF NEW.operation_key IS NULL THEN
+        RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
+    END IF;
+
+    IF NEW.movement_type NOT IN ('block', 'unblock') THEN
+        RAISE EXCEPTION 'INVALID_INVENTORY_BLOCK_MOVEMENT_TYPE';
+    END IF;
+
+    IF NEW.reason IS NULL OR BTRIM(NEW.reason) = '' THEN
+        RAISE EXCEPTION 'INVENTORY_BLOCK_MOVEMENT_REASON_REQUIRED';
+    END IF;
+
+    SELECT
+        b.id,
+        b.inventory_id,
+        b.reason,
+        b.initial_quantity,
+        b.unblocked_quantity,
+        b.created_by,
+        b.operation_key
+    INTO v_block
+    FROM inventory_blocks b
+    WHERE b.id = NEW.block_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'INVENTORY_BLOCK_NOT_FOUND';
+    END IF;
+
+    IF NEW.reference_type IS DISTINCT FROM 'inventory_block'
+       OR NEW.reference_id IS DISTINCT FROM v_block.id THEN
+        RAISE EXCEPTION 'INVALID_INVENTORY_BLOCK_MOVEMENT_REFERENCE';
+    END IF;
+
+    IF NEW.movement_type = 'block' THEN
+
+        SELECT COUNT(*)
+        INTO v_existing_block_count
+        FROM inventory_block_movements
+        WHERE block_id = NEW.block_id
+          AND movement_type = 'block';
+
+        IF v_existing_block_count > 0 THEN
+            RAISE EXCEPTION 'DUPLICATE_INVENTORY_BLOCK_MOVEMENT';
+        END IF;
+
+        IF NEW.quantity <> v_block.initial_quantity THEN
+            RAISE EXCEPTION 'INVENTORY_BLOCK_MOVEMENT_QUANTITY_MISMATCH';
+        END IF;
+
+        IF NEW.reason IS DISTINCT FROM v_block.reason THEN
+            RAISE EXCEPTION 'INVENTORY_BLOCK_MOVEMENT_REASON_MISMATCH';
+        END IF;
+
+        IF NEW.created_by IS DISTINCT FROM v_block.created_by THEN
+            RAISE EXCEPTION 'INVENTORY_BLOCK_MOVEMENT_ACTOR_MISMATCH';
+        END IF;
+
+        IF NEW.operation_key IS DISTINCT FROM v_block.operation_key THEN
+            RAISE EXCEPTION 'INVENTORY_BLOCK_MOVEMENT_KEY_MISMATCH';
+        END IF;
+
+    ELSE
+
+        IF NEW.reason IS NULL OR BTRIM(NEW.reason) = '' THEN
+            RAISE EXCEPTION 'UNBLOCK_REASON_REQUIRED';
+        END IF;
+
+    END IF;
+
+    RETURN NEW;
 END;
 $$;
+
+DROP TRIGGER IF EXISTS inventory_block_movement_guard
+ON inventory_block_movements;
 
 CREATE TRIGGER inventory_block_movement_guard
 BEFORE INSERT
@@ -247,73 +229,128 @@ EXECUTE FUNCTION validate_inventory_block_movement();
 
 
 -- =========================================================
--- 6. CHECKING OF INDEPENDENT INTERLOCKS
+-- 5. DEFERRED JOURNAL CONSISTENCY VALIDATION
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION validate_inventory_block_journal_consistency()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_block_id UUID;
+    v_block RECORD;
+
+    v_block_movement_count BIGINT;
+    v_block_movement_quantity BIGINT;
+    v_unblock_movement_quantity BIGINT;
+BEGIN
+    IF TG_TABLE_NAME = 'inventory_blocks' THEN
+        v_block_id := NEW.id;
+    ELSE
+        v_block_id := NEW.block_id;
+    END IF;
+
+    SELECT *
+    INTO v_block
+    FROM inventory_blocks
+    WHERE id = v_block_id;
+
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+
+    SELECT
+        COUNT(*) FILTER (
+            WHERE movement_type = 'block'
+        ),
+        COALESCE(
+            SUM(quantity) FILTER (
+                WHERE movement_type = 'block'
+            ),
+            0
+        ),
+        COALESCE(
+            SUM(quantity) FILTER (
+                WHERE movement_type = 'unblock'
+            ),
+            0
+        )
+    INTO
+        v_block_movement_count,
+        v_block_movement_quantity,
+        v_unblock_movement_quantity
+    FROM inventory_block_movements
+    WHERE block_id = v_block.id;
+
+    IF v_block.operation_key IS NOT NULL THEN
+
+        IF v_block_movement_count <> 1 THEN
+            RAISE EXCEPTION 'INVENTORY_BLOCK_PRIMARY_MOVEMENT_MISSING_OR_DUPLICATED';
+        END IF;
+
+        IF v_block_movement_quantity <> v_block.initial_quantity THEN
+            RAISE EXCEPTION 'INVENTORY_BLOCK_JOURNAL_INITIAL_QUANTITY_MISMATCH';
+        END IF;
+
+        IF v_unblock_movement_quantity <> v_block.unblocked_quantity THEN
+            RAISE EXCEPTION 'INVENTORY_BLOCK_JOURNAL_UNBLOCK_QUANTITY_MISMATCH';
+        END IF;
+
+    ELSE
+
+        IF v_unblock_movement_quantity > v_block.unblocked_quantity THEN
+            RAISE EXCEPTION 'LEGACY_INVENTORY_BLOCK_JOURNAL_EXCEEDS_BALANCE';
+        END IF;
+
+    END IF;
+
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS inventory_block_journal_deferred_guard
+ON inventory_blocks;
+
+CREATE CONSTRAINT TRIGGER inventory_block_journal_deferred_guard
+AFTER INSERT OR UPDATE
+ON inventory_blocks
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION validate_inventory_block_journal_consistency();
+
+
+DROP TRIGGER IF EXISTS inventory_block_movement_deferred_guard
+ON inventory_block_movements;
+
+CREATE CONSTRAINT TRIGGER inventory_block_movement_deferred_guard
+AFTER INSERT
+ON inventory_block_movements
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW
+EXECUTE FUNCTION validate_inventory_block_journal_consistency();
+
+
+-- =========================================================
+-- 6. INDEPENDENT INVENTORY BLOCK STATUS
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_inventory_independent_block_status AS
 SELECT
-  b.id AS inventory_block_id,
-  b.inventory_id,
-  b.initial_quantity,
-  b.unblocked_quantity,
+    b.id AS inventory_block_id,
+    b.inventory_id,
 
-  b.initial_quantity - b.unblocked_quantity
-    AS remaining_blocked_quantity,
+    b.initial_quantity,
+    b.unblocked_quantity,
 
-  b.reason,
-  b.comment,
-  b.created_by,
-  b.created_at
+    (
+        b.initial_quantity - b.unblocked_quantity
+    ) AS remaining_blocked_quantity,
+
+    b.reason,
+    b.comment,
+    b.created_by,
+    b.created_at
 
 FROM inventory_blocks b
 
 WHERE b.initial_quantity > b.unblocked_quantity;
-
-
--- =========================================================
--- 7. VERIFICATION OF THE TOTAL BALANCE BLOCK
--- =========================================================
-
-CREATE OR REPLACE VIEW v_inventory_total_block_status AS
-SELECT
-  i.id AS inventory_id,
-  i.storage_point_id,
-  i.product_id,
-  i.quantity,
-  i.reserved_quantity,
-
-  i.blocked_quantity AS recorded_blocked_quantity,
-
-  COALESCE(independent.independent_blocked, 0)
-    AS independent_blocked_quantity,
-
-  COALESCE(closure.closure_blocked, 0)
-    AS closure_blocked_quantity,
-
-  (
-    i.quantity
-    - i.reserved_quantity
-    - i.blocked_quantity
-    - COALESCE(closure.closure_blocked, 0)
-  ) AS available_after_closure_blocks
-
-FROM inventory i
-
-LEFT JOIN LATERAL (
-  SELECT
-    SUM(
-      b.initial_quantity - b.unblocked_quantity
-    ) AS independent_blocked
-  FROM inventory_blocks b
-  WHERE b.inventory_id = i.id
-) independent ON TRUE
-
-LEFT JOIN LATERAL (
-  SELECT
-    SUM(
-      b.initial_quantity - b.released_quantity
-    ) AS closure_blocked
-  FROM storage_point_closure_blocks b
-  WHERE b.storage_point_id = i.storage_point_id
-    AND b.product_id = i.product_id
-) closure ON TRUE;
