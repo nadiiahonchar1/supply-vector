@@ -25,9 +25,9 @@ BEGIN
     tr.destination_storage_point_id,
     tr.status
   INTO v_request
-  FROM transfer_requests tr
-  JOIN transfer_request_items tri
-    ON tri.request_id = tr.id
+  FROM transfer_request_items tri
+  JOIN transfer_requests tr
+    ON tr.id = tri.transfer_request_id
   WHERE tri.id = NEW.transfer_request_item_id
   FOR UPDATE OF tr;
 
@@ -53,7 +53,8 @@ BEGIN
   END IF;
 
   IF NEW.closure_block_id IS NULL THEN
-    IF v_request.request_type <> 'standard' THEN
+    IF v_request.request_type <> 'standard'
+       OR NEW.closure_inspection_id IS NOT NULL THEN
       RAISE EXCEPTION USING
         ERRCODE = 'P0001',
         MESSAGE = 'CLOSURE_SALVAGE_SOURCE_REQUIRED';
@@ -97,11 +98,11 @@ BEGIN
   END IF;
 
   IF v_closure_block.closure_id
-       <> v_request.storage_point_closure_id
+       IS DISTINCT FROM v_request.storage_point_closure_id
      OR v_closure_block.storage_point_id
-       <> NEW.source_storage_point_id
+       IS DISTINCT FROM NEW.source_storage_point_id
      OR v_closure_block.product_id
-       <> v_request_item.product_id THEN
+       IS DISTINCT FROM v_request_item.product_id THEN
     RAISE EXCEPTION USING
       ERRCODE = 'P0001',
       MESSAGE = 'CLOSURE_SOURCE_MISMATCH';
@@ -167,8 +168,10 @@ BEGIN
       MESSAGE = 'CLOSURE_INSPECTION_NOT_FOUND';
   END IF;
 
-  IF v_inspection.suitable_quantity IS NULL
-     OR v_inspection.suitable_quantity <= 0
+  IF v_inspection.inspected_quantity IS NULL
+     OR v_inspection.inspected_quantity <= 0
+     OR v_inspection.suitable_quantity IS NULL
+     OR v_inspection.suitable_quantity < 0
      OR v_inspection.suitable_quantity
         > v_inspection.inspected_quantity THEN
     RAISE EXCEPTION USING
@@ -182,8 +185,9 @@ BEGIN
   JOIN transfer_request_items tri
     ON tri.id = trs.transfer_request_item_id
   JOIN transfer_requests tr
-    ON tr.id = tri.request_id
+    ON tr.id = tri.transfer_request_id
   WHERE trs.closure_inspection_id = NEW.closure_inspection_id
+    AND trs.is_active = TRUE
     AND trs.id IS DISTINCT FROM NEW.id
     AND tr.status <> 'cancelled';
 
@@ -208,14 +212,21 @@ BEGIN
   JOIN transfer_request_items tri
     ON tri.id = trs.transfer_request_item_id
   JOIN transfer_requests tr
-    ON tr.id = tri.request_id
+    ON tr.id = tri.transfer_request_id
   WHERE trs.closure_block_id = NEW.closure_block_id
+    AND trs.is_active = TRUE
     AND trs.id IS DISTINCT FROM NEW.id
     AND tr.status <> 'cancelled';
 
   v_remaining_block_quantity :=
-    v_closure_block.initial_quantity
-    - v_closure_block.released_quantity;
+    v_closure_block.initial_quantity::BIGINT
+    - v_closure_block.released_quantity::BIGINT;
+
+  IF v_remaining_block_quantity < 0 THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'P0001',
+      MESSAGE = 'INVALID_CLOSURE_BLOCK_BALANCE';
+  END IF;
 
   IF v_block_allocated_quantity
      + NEW.allocated_quantity
@@ -231,7 +242,73 @@ $$;
 
 
 -- =========================================================
--- 2. ENSURE THE VALIDATION TRIGGER IS PRESENT
+-- 2. VALIDATE SOURCE STORAGE POINT
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION validate_transfer_request_source_point()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_request RECORD;
+  v_point RECORD;
+BEGIN
+  SELECT
+    tr.id,
+    tr.status,
+    tr.destination_storage_point_id,
+    tr.request_type
+  INTO v_request
+  FROM transfer_request_items tri
+  JOIN transfer_requests tr
+    ON tr.id = tri.transfer_request_id
+  WHERE tri.id = NEW.transfer_request_item_id
+  FOR UPDATE OF tri, tr;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'TRANSFER_REQUEST_ITEM_NOT_FOUND';
+  END IF;
+
+  IF v_request.status NOT IN (
+    'draft',
+    'approved',
+    'in_progress'
+  ) THEN
+    RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_EDITABLE';
+  END IF;
+
+  IF NEW.source_storage_point_id
+     = v_request.destination_storage_point_id THEN
+    RAISE EXCEPTION 'SOURCE_EQUALS_DESTINATION';
+  END IF;
+
+  SELECT
+    id,
+    status
+  INTO v_point
+  FROM storage_points
+  WHERE id = NEW.source_storage_point_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'STORAGE_POINT_NOT_FOUND';
+  END IF;
+
+  IF v_point.status = 'closed' THEN
+    IF v_request.request_type <> 'closure_salvage'
+       OR NEW.closure_block_id IS NULL
+       OR NEW.closure_inspection_id IS NULL THEN
+      RAISE EXCEPTION 'STORAGE_POINT_CLOSED';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+-- =========================================================
+-- 3. ENSURE VALIDATION TRIGGERS ARE PRESENT
 -- =========================================================
 
 DROP TRIGGER IF EXISTS transfer_request_closure_source_validation
@@ -250,7 +327,44 @@ EXECUTE FUNCTION validate_transfer_request_closure_source();
 
 
 -- =========================================================
--- 3. CLOSURE SALVAGE SOURCE AVAILABILITY
+-- 4. PREVENT REQUEST TYPE CHANGES AFTER SOURCE CREATION
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION prevent_transfer_request_type_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF OLD.request_type IS DISTINCT FROM NEW.request_type
+     OR OLD.storage_point_closure_id
+        IS DISTINCT FROM NEW.storage_point_closure_id THEN
+
+    IF OLD.status <> 'draft' THEN
+      RAISE EXCEPTION USING
+        ERRCODE = 'P0001',
+        MESSAGE = 'TRANSFER_REQUEST_TYPE_IMMUTABLE';
+    END IF;
+
+    IF EXISTS (
+      SELECT 1
+      FROM transfer_request_sources trs
+      JOIN transfer_request_items tri
+        ON tri.id = trs.transfer_request_item_id
+      WHERE tri.transfer_request_id = OLD.id
+    ) THEN
+      RAISE EXCEPTION USING
+        ERRCODE = 'P0001',
+        MESSAGE = 'TRANSFER_REQUEST_SOURCES_ALREADY_DEFINED';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+-- =========================================================
+-- 5. CLOSURE SALVAGE SOURCE AVAILABILITY
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_transfer_request_closure_source_availability AS
@@ -268,9 +382,10 @@ SELECT
   cb.initial_quantity,
   cb.released_quantity,
 
-  cb.initial_quantity::BIGINT
+  (
+    cb.initial_quantity::BIGINT
     - cb.released_quantity::BIGINT
-    AS remaining_block_quantity,
+  ) AS remaining_block_quantity,
 
   COALESCE(allocations.block_allocated_quantity, 0)
     AS block_allocated_quantity,
@@ -296,39 +411,49 @@ SELECT
 
 FROM storage_point_closure_blocks cb
 
+JOIN storage_point_closure_cycles cc
+  ON cc.id = cb.closure_cycle_id
+ AND cc.reopened_at IS NULL
+
+JOIN storage_points sp
+  ON sp.id = cb.storage_point_id
+ AND sp.status = 'closed'
+
 JOIN storage_point_closure_inspections ci
   ON ci.closure_block_id = cb.id
  AND ci.closure_cycle_id = cb.closure_cycle_id
 
 LEFT JOIN LATERAL (
   SELECT
-    SUM(trs.allocated_quantity)::BIGINT
+    COALESCE(SUM(trs.allocated_quantity), 0)::BIGINT
       AS block_allocated_quantity
   FROM transfer_request_sources trs
   JOIN transfer_request_items tri
     ON tri.id = trs.transfer_request_item_id
   JOIN transfer_requests tr
-    ON tr.id = tri.request_id
+    ON tr.id = tri.transfer_request_id
   WHERE trs.closure_block_id = cb.id
+    AND trs.is_active = TRUE
     AND tr.status <> 'cancelled'
 ) allocations ON TRUE
 
 LEFT JOIN LATERAL (
   SELECT
-    SUM(trs.allocated_quantity)::BIGINT
+    COALESCE(SUM(trs.allocated_quantity), 0)::BIGINT
       AS inspection_allocated_quantity
   FROM transfer_request_sources trs
   JOIN transfer_request_items tri
     ON tri.id = trs.transfer_request_item_id
   JOIN transfer_requests tr
-    ON tr.id = tri.request_id
+    ON tr.id = tri.transfer_request_id
   WHERE trs.closure_inspection_id = ci.id
+    AND trs.is_active = TRUE
     AND tr.status <> 'cancelled'
 ) inspection_allocations ON TRUE
 
 LEFT JOIN LATERAL (
   SELECT
-    SUM(m.quantity)::BIGINT
+    COALESCE(SUM(m.quantity), 0)::BIGINT
       AS inspection_released_quantity
   FROM storage_point_closure_block_movements m
   WHERE m.inspection_id = ci.id
