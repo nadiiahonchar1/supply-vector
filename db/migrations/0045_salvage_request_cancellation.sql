@@ -72,6 +72,9 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS trg_transfer_request_decisions_immutable
+ON transfer_request_decisions;
+
 CREATE TRIGGER trg_transfer_request_decisions_immutable
 BEFORE UPDATE OR DELETE
 ON transfer_request_decisions
@@ -80,30 +83,74 @@ EXECUTE FUNCTION prevent_transfer_request_decision_mutation();
 
 
 -- =========================================================
--- 4. PROTECT TERMINAL STATUS TRANSITIONS
+-- 4. PROTECT CLOSURE SALVAGE TERMINAL TRANSITIONS
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION guard_transfer_request_terminal_status()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
+DECLARE
+    v_request_type TEXT;
+    v_has_decision BOOLEAN;
+    v_all_items_cancelled BOOLEAN;
 BEGIN
-    IF NEW.status IS DISTINCT FROM OLD.status
-       AND NEW.status IN ('rejected', 'cancelled') THEN
-
-        IF NOT EXISTS (
-            SELECT 1
-            FROM transfer_request_decisions d
-            WHERE d.transfer_request_id = NEW.id
-              AND d.decision = NEW.status
-        ) THEN
-            RAISE EXCEPTION
-                'TRANSFER_REQUEST_TERMINAL_TRANSITION_REQUIRES_DECISION';
-        END IF;
-
+    IF NEW.status IS NOT DISTINCT FROM OLD.status
+       OR NEW.status NOT IN ('rejected', 'cancelled') THEN
+        RETURN NEW;
     END IF;
 
-    RETURN NEW;
+    SELECT tr.request_type
+    INTO v_request_type
+    FROM transfer_requests tr
+    WHERE tr.id = NEW.id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_FOUND';
+    END IF;
+
+    IF v_request_type <> 'closure_salvage' THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM transfer_request_decisions d
+        WHERE d.transfer_request_id = NEW.id
+          AND d.decision = NEW.status
+    )
+    INTO v_has_decision;
+
+    IF v_has_decision THEN
+        RETURN NEW;
+    END IF;
+
+    IF NEW.status = 'rejected' THEN
+        RAISE EXCEPTION
+            'TRANSFER_REQUEST_TERMINAL_TRANSITION_REQUIRES_DECISION';
+    END IF;
+
+    SELECT
+        COUNT(*) > 0
+        AND BOOL_AND(
+            balance.received_quantity = 0
+            AND balance.cancelled_quantity =
+                balance.requested_quantity
+            AND balance.unresolved_quantity = 0
+        )
+    INTO v_all_items_cancelled
+    FROM transfer_request_items tri
+    CROSS JOIN LATERAL
+        get_transfer_request_item_execution_balance(tri.id)
+        AS balance
+    WHERE tri.transfer_request_id = NEW.id;
+
+    IF COALESCE(v_all_items_cancelled, FALSE) THEN
+        RETURN NEW;
+    END IF;
+
+    RAISE EXCEPTION
+        'TRANSFER_REQUEST_TERMINAL_TRANSITION_REQUIRES_DECISION';
 END;
 $$;
 
@@ -390,45 +437,73 @@ $$;
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_closure_salvage_cancellation_status AS
+WITH item_totals AS (
+    SELECT
+        tri.transfer_request_id,
+        COUNT(*) AS item_count
+    FROM transfer_request_items tri
+    GROUP BY tri.transfer_request_id
+),
+
+reservation_totals AS (
+    SELECT
+        tri.transfer_request_id,
+
+        COALESCE(SUM(ir.reserved_quantity), 0)
+            AS total_reserved_quantity,
+
+        COALESCE(SUM(ir.consumed_quantity), 0)
+            AS total_consumed_quantity,
+
+        COALESCE(SUM(ir.released_quantity), 0)
+            AS total_released_quantity,
+
+        COALESCE(
+            SUM(
+                ir.reserved_quantity
+                - ir.consumed_quantity
+                - ir.released_quantity
+            ),
+            0
+        ) AS remaining_reserved_quantity
+
+    FROM transfer_request_items tri
+
+    JOIN transfer_request_sources trs
+        ON trs.transfer_request_item_id = tri.id
+
+    JOIN inventory_reservations ir
+        ON ir.transfer_request_source_id = trs.id
+
+    GROUP BY tri.transfer_request_id
+)
+
 SELECT
     tr.id AS transfer_request_id,
     tr.request_number,
     tr.status,
 
-    COUNT(DISTINCT tri.id) AS item_count,
+    COALESCE(items.item_count, 0)
+        AS item_count,
 
-    COALESCE(SUM(ir.reserved_quantity), 0)
+    COALESCE(reservations.total_reserved_quantity, 0)
         AS total_reserved_quantity,
 
-    COALESCE(SUM(ir.consumed_quantity), 0)
+    COALESCE(reservations.total_consumed_quantity, 0)
         AS total_consumed_quantity,
 
-    COALESCE(SUM(ir.released_quantity), 0)
+    COALESCE(reservations.total_released_quantity, 0)
         AS total_released_quantity,
 
-    COALESCE(
-        SUM(
-            ir.reserved_quantity
-            - ir.consumed_quantity
-            - ir.released_quantity
-        ),
-        0
-    ) AS remaining_reserved_quantity
+    COALESCE(reservations.remaining_reserved_quantity, 0)
+        AS remaining_reserved_quantity
 
 FROM transfer_requests tr
 
-LEFT JOIN transfer_request_items tri
-    ON tri.transfer_request_id = tr.id
+LEFT JOIN item_totals items
+    ON items.transfer_request_id = tr.id
 
-LEFT JOIN transfer_request_sources trs
-    ON trs.transfer_request_item_id = tri.id
+LEFT JOIN reservation_totals reservations
+    ON reservations.transfer_request_id = tr.id
 
-LEFT JOIN inventory_reservations ir
-    ON ir.transfer_request_source_id = trs.id
-
-WHERE tr.request_type = 'closure_salvage'
-
-GROUP BY
-    tr.id,
-    tr.request_number,
-    tr.status;
+WHERE tr.request_type = 'closure_salvage';
