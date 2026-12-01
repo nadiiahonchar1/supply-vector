@@ -1,284 +1,241 @@
 -- =========================================================
--- 1. IDEMPOTENCY KEY FOR OPERATIONS
+-- 1. VALIDATE RESPONSIBLE EMPLOYEE
 -- =========================================================
 
-ALTER TABLE salvage_cargo_dispositions
-  ADD COLUMN IF NOT EXISTS operation_key UUID;
-
-CREATE UNIQUE INDEX IF NOT EXISTS
-  salvage_cargo_dispositions_operation_key_uidx
-ON salvage_cargo_dispositions(operation_key)
-WHERE operation_key IS NOT NULL;
-
-
--- =========================================================
--- 2. UNIFIED PROCEDURE FOR REGISTERING A CARGO SHARE
--- =========================================================
-
-CREATE OR REPLACE FUNCTION register_salvage_disposition(
-  p_salvage_request_item_id UUID,
-  p_shipment_item_id UUID,
-  p_disposition_type TEXT,
-  p_quantity INTEGER,
-  p_reason TEXT,
-  p_responsible_user_id UUID,
-  p_actor_user_id UUID,
-  p_operation_key UUID,
-  p_return_storage_point_id UUID DEFAULT NULL,
-  p_act_number TEXT DEFAULT NULL,
-  p_comment TEXT DEFAULT NULL
-)
-RETURNS UUID
+CREATE OR REPLACE FUNCTION
+    validate_closure_salvage_disposition_responsible_user()
+RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
-DECLARE
-  v_request_id UUID;
-  v_shipment_id UUID;
-  v_shipment_request_id UUID;
-  v_loaded INTEGER;
-  v_received INTEGER;
-  v_disposed INTEGER;
-  v_disposition_id UUID;
-  v_inventory_id UUID;
 BEGIN
-  -- -------------------------------------------------------
-  -- 2.1. Basic validation
-  -- -------------------------------------------------------
-
-  IF p_quantity <= 0 THEN
-    RAISE EXCEPTION 'Кількість має бути більшою за нуль';
-  END IF;
-
-  IF p_disposition_type NOT IN (
-    'returned',
-    'lost',
-    'written_off'
-  ) THEN
-    RAISE EXCEPTION 'Невідомий тип операції';
-  END IF;
-
-  IF NULLIF(TRIM(p_reason), '') IS NULL THEN
-    RAISE EXCEPTION 'Необхідно вказати причину';
-  END IF;
-
-  IF p_disposition_type = 'returned'
-     AND p_return_storage_point_id IS NULL THEN
-    RAISE EXCEPTION
-      'Для повернення необхідно вказати точку призначення';
-  END IF;
-
-  IF p_disposition_type = 'written_off'
-     AND NULLIF(TRIM(p_act_number), '') IS NULL THEN
-    RAISE EXCEPTION
-      'Для списання необхідно вказати номер акта';
-  END IF;
-
-  IF p_operation_key IS NULL THEN
-    RAISE EXCEPTION
-      'Необхідний ключ ідемпотентності';
-  END IF;
-
-  -- -------------------------------------------------------
-  -- 2.2. Blocking of an application position
-  -- -------------------------------------------------------
-
-  SELECT salvage_request_id
-  INTO v_request_id
-  FROM salvage_request_items
-  WHERE id = p_salvage_request_item_id
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Позицію salvage-заявки не знайдено';
-  END IF;
-
-  -- -------------------------------------------------------
-  -- 2.3. Shipment check
-  -- -------------------------------------------------------
-
-  SELECT
-    si.shipment_id,
-    s.salvage_request_id
-  INTO
-    v_shipment_id,
-    v_shipment_request_id
-  FROM shipment_items si
-  JOIN shipments s
-    ON s.id = si.shipment_id
-  WHERE si.id = p_shipment_item_id
-    AND si.salvage_request_item_id = p_salvage_request_item_id
-  FOR UPDATE OF si;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION
-      'Позиція відправлення не відповідає salvage-заявці';
-  END IF;
-
-  IF v_shipment_request_id <> v_request_id THEN
-    RAISE EXCEPTION
-      'Відправлення належить іншій заявці';
-  END IF;
-
-  -- -------------------------------------------------------
-  -- 2.4. Verification of the actual loaded quantity
-  -- -------------------------------------------------------
-
-  SELECT COALESCE(SUM(quantity), 0)
-  INTO v_loaded
-  FROM shipment_cargo_movements
-  WHERE shipment_id = v_shipment_id
-    AND shipment_item_id = p_shipment_item_id
-    AND movement_type = 'loaded';
-
-  -- -------------------------------------------------------
-  -- 2.5. Verification of the quantity already accepted
-  -- -------------------------------------------------------
-
-  SELECT COALESCE(SUM(quantity), 0)
-  INTO v_received
-  FROM salvage_item_execution_events
-  WHERE shipment_item_id = p_shipment_item_id
-    AND event_type = 'received';
-
-  -- -------------------------------------------------------
-  -- 2.6. Перевірка попередніх рішень
-  -- -------------------------------------------------------
-
-  SELECT COALESCE(SUM(quantity), 0)
-  INTO v_disposed
-  FROM salvage_cargo_dispositions
-  WHERE shipment_item_id = p_shipment_item_id;
-
-  IF v_received + v_disposed + p_quantity > v_loaded THEN
-    RAISE EXCEPTION
-      'Кількість перевищує невирішений завантажений вантаж';
-  END IF;
-
-  -- -------------------------------------------------------
-  -- 2.7. Review of previous decisions
-  -- -------------------------------------------------------
-
-  INSERT INTO salvage_cargo_dispositions (
-    salvage_request_item_id,
-    shipment_item_id,
-    disposition_type,
-    quantity,
-    destination_storage_point_id,
-    reason,
-    act_number,
-    responsible_user_id,
-    created_by,
-    comment,
-    operation_key
-  )
-  VALUES (
-    p_salvage_request_item_id,
-    p_shipment_item_id,
-    p_disposition_type,
-    p_quantity,
-    p_return_storage_point_id,
-    p_reason,
-    p_act_number,
-    p_responsible_user_id,
-    p_actor_user_id,
-    p_comment,
-    p_operation_key
-  )
-  RETURNING id INTO v_disposition_id;
-
-  -- -------------------------------------------------------
-  -- 2.8. Creating a physical event
-  -- -------------------------------------------------------
-
-  INSERT INTO salvage_item_execution_events (
-    salvage_request_item_id,
-    shipment_item_id,
-    event_type,
-    quantity,
-    created_by,
-    comment,
-    disposition_id
-  )
-  VALUES (
-    p_salvage_request_item_id,
-    p_shipment_item_id,
-    p_disposition_type,
-    p_quantity,
-    p_actor_user_id,
-    p_comment,
-    v_disposition_id
-  );
-
-  -- -------------------------------------------------------
-  -- 2.9. Returning an item to inventory
-  -- -------------------------------------------------------
-
-  IF p_disposition_type = 'returned' THEN
-
-    SELECT i.id
-    INTO v_inventory_id
-    FROM inventory i
-    JOIN shipment_items si
-      ON si.product_id = i.product_id
-    WHERE si.id = p_shipment_item_id
-      AND i.storage_point_id = p_return_storage_point_id
-    FOR UPDATE OF i;
-
-    IF NOT FOUND THEN
-      RAISE EXCEPTION
-        'Інвентар товару у точці повернення не знайдено';
+    IF NOT EXISTS (
+        SELECT 1
+        FROM users u
+        JOIN employees e
+            ON e.user_id = u.id
+        WHERE u.id = NEW.responsible_user_id
+          AND u.is_active = TRUE
+          AND u.deleted_at IS NULL
+          AND e.is_active = TRUE
+    ) THEN
+        RAISE EXCEPTION 'ACTIVE_RESPONSIBLE_EMPLOYEE_REQUIRED';
     END IF;
 
-    PERFORM register_salvage_physical_return(
-      v_disposition_id,
-      v_inventory_id,
-      p_actor_user_id,
-      p_comment
-    );
-
-  END IF;
-
-  RETURN v_disposition_id;
+    RETURN NEW;
 END;
 $$;
 
-
--- =========================================================
--- 3. PROTECTION AGAINST RE-CREATION OF AN EVENT
--- =========================================================
-
-CREATE UNIQUE INDEX IF NOT EXISTS
-  salvage_execution_disposition_uidx
-ON salvage_item_execution_events(disposition_id)
-WHERE disposition_id IS NOT NULL;
+CREATE TRIGGER
+    trg_validate_closure_salvage_responsible_user
+BEFORE INSERT
+ON closure_salvage_cargo_dispositions
+FOR EACH ROW
+EXECUTE FUNCTION
+    validate_closure_salvage_disposition_responsible_user();
 
 
 -- =========================================================
--- 4. REVIEW OF OPERATIONAL INTEGRITY
+-- 2. VERIFY DISPOSITION EXECUTION
 -- =========================================================
 
-CREATE OR REPLACE VIEW v_salvage_operation_integrity AS
+CREATE OR REPLACE VIEW
+    v_closure_salvage_disposition_execution_integrity
+AS
 SELECT
-  d.id AS disposition_id,
-  d.operation_key,
-  d.disposition_type,
-  d.quantity,
+    d.id AS disposition_id,
+    d.operation_key,
 
-  e.id AS execution_event_id,
+    tr.id AS transfer_request_id,
+    tr.request_number,
+    tr.status AS request_status,
 
-  r.id AS physical_return_id,
+    d.transfer_request_item_id,
+    d.shipment_item_id,
 
-  CASE
-    WHEN e.id IS NULL THEN 'missing_event'
-    WHEN d.disposition_type = 'returned'
-      AND r.id IS NULL THEN 'missing_physical_return'
-    ELSE 'consistent'
-  END AS integrity_status
+    d.disposition_type,
+    d.quantity AS expected_quantity,
 
-FROM salvage_cargo_dispositions d
+    d.destination_storage_point_id,
+    d.return_disposition,
 
-LEFT JOIN salvage_item_execution_events e
-  ON e.disposition_id = d.id
+    d.responsible_user_id,
+    d.created_by,
 
-LEFT JOIN salvage_physical_returns r
-  ON r.disposition_id = d.id;
+    sco.id AS cargo_operation_id,
+    sco.operation_type AS executed_operation_type,
+    sco.quantity AS executed_quantity,
+    sco.storage_point_id AS executed_storage_point_id,
+    sco.reason_code AS executed_reason,
+    sco.accounting_act_number AS executed_accounting_act_number,
+    sco.performed_by AS executed_by,
+
+    CASE
+        WHEN sco.id IS NULL
+            THEN 'pending_execution'
+
+        WHEN sco.shipment_item_id
+             IS DISTINCT FROM d.shipment_item_id
+            THEN 'shipment_item_mismatch'
+
+        WHEN sco.operation_type
+             IS DISTINCT FROM d.disposition_type
+            THEN 'operation_type_mismatch'
+
+        WHEN sco.quantity
+             IS DISTINCT FROM d.quantity
+            THEN 'quantity_mismatch'
+
+        WHEN sco.storage_point_id
+             IS DISTINCT FROM d.destination_storage_point_id
+            THEN 'storage_point_mismatch'
+
+        WHEN sco.reason_code
+             IS DISTINCT FROM d.reason
+            THEN 'reason_mismatch'
+
+        WHEN sco.accounting_act_number
+             IS DISTINCT FROM d.accounting_act_number
+            THEN 'accounting_act_mismatch'
+
+        WHEN sco.performed_by
+             IS DISTINCT FROM d.created_by
+            THEN 'actor_mismatch'
+
+        ELSE 'consistent'
+    END AS integrity_status
+
+FROM closure_salvage_cargo_dispositions d
+
+JOIN transfer_request_items tri
+    ON tri.id = d.transfer_request_item_id
+
+JOIN transfer_requests tr
+    ON tr.id = tri.transfer_request_id
+
+LEFT JOIN shipment_cargo_operations sco
+    ON sco.operation_key = d.operation_key;
+
+
+-- =========================================================
+-- 3. DETECT CLOSURE SALVAGE OPERATIONS WITHOUT DISPOSITIONS
+-- =========================================================
+
+CREATE OR REPLACE VIEW
+    v_closure_salvage_orphan_cargo_operations
+AS
+SELECT
+    tr.id AS transfer_request_id,
+    tr.request_number,
+
+    tri.id AS transfer_request_item_id,
+    si.id AS shipment_item_id,
+
+    sco.id AS cargo_operation_id,
+    sco.operation_key,
+    sco.operation_type,
+    sco.quantity,
+    sco.storage_point_id,
+    sco.reason_code,
+    sco.accounting_act_number,
+    sco.performed_by,
+    sco.occurred_at
+
+FROM shipment_cargo_operations sco
+
+JOIN shipment_items si
+    ON si.id = sco.shipment_item_id
+
+JOIN transfer_request_sources trs
+    ON trs.id = si.transfer_request_source_id
+
+JOIN transfer_request_items tri
+    ON tri.id = trs.transfer_request_item_id
+
+JOIN transfer_requests tr
+    ON tr.id = tri.transfer_request_id
+
+WHERE tr.request_type = 'closure_salvage'
+  AND sco.operation_type IN ('return', 'loss', 'writeoff')
+  AND NOT EXISTS (
+      SELECT 1
+      FROM closure_salvage_cargo_dispositions d
+      WHERE d.operation_key = sco.operation_key
+  );
+
+
+-- =========================================================
+-- 4. REQUEST-LEVEL DISPOSITION INTEGRITY
+-- =========================================================
+
+CREATE OR REPLACE VIEW
+    v_closure_salvage_disposition_integrity_summary
+AS
+SELECT
+    tr.id AS transfer_request_id,
+    tr.request_number,
+    tr.status AS request_status,
+
+    COUNT(i.disposition_id)::BIGINT
+        AS disposition_count,
+
+    COUNT(i.disposition_id) FILTER (
+        WHERE i.disposition_type = 'return'
+    )::BIGINT AS return_count,
+
+    COUNT(i.disposition_id) FILTER (
+        WHERE i.disposition_type = 'loss'
+    )::BIGINT AS loss_count,
+
+    COUNT(i.disposition_id) FILTER (
+        WHERE i.disposition_type = 'writeoff'
+    )::BIGINT AS writeoff_count,
+
+    COALESCE(
+        SUM(i.expected_quantity),
+        0
+    )::BIGINT AS expected_disposition_quantity,
+
+    COALESCE(
+        SUM(i.executed_quantity),
+        0
+    )::BIGINT AS executed_disposition_quantity,
+
+    COUNT(i.disposition_id) FILTER (
+        WHERE i.integrity_status = 'consistent'
+    )::BIGINT AS consistent_count,
+
+    COUNT(i.disposition_id) FILTER (
+        WHERE i.integrity_status <> 'consistent'
+    )::BIGINT AS inconsistent_count,
+
+    COUNT(o.cargo_operation_id)::BIGINT
+        AS orphan_operation_count,
+
+    CASE
+        WHEN COUNT(i.disposition_id) = 0
+         AND COUNT(o.cargo_operation_id) = 0
+            THEN 'no_dispositions'
+
+        WHEN COUNT(o.cargo_operation_id) = 0
+         AND COUNT(i.disposition_id) FILTER (
+             WHERE i.integrity_status <> 'consistent'
+         ) = 0
+            THEN 'consistent'
+
+        ELSE 'requires_review'
+    END AS integrity_status
+
+FROM transfer_requests tr
+
+LEFT JOIN v_closure_salvage_disposition_execution_integrity i
+    ON i.transfer_request_id = tr.id
+
+LEFT JOIN v_closure_salvage_orphan_cargo_operations o
+    ON o.transfer_request_id = tr.id
+
+WHERE tr.request_type = 'closure_salvage'
+
+GROUP BY
+    tr.id,
+    tr.request_number,
+    tr.status;
