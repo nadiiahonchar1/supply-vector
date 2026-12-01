@@ -1,223 +1,196 @@
 -- =========================================================
--- 1. RELATIONSHIP BETWEEN GENERAL OPERATIONS AND THE SALVAGE POSITION
+-- 1. CLOSURE SALVAGE CARGO OPERATION HISTORY
 -- =========================================================
 
-ALTER TABLE shipment_cargo_movements
-  ADD COLUMN IF NOT EXISTS salvage_request_item_id UUID
-    REFERENCES salvage_request_items(id);
-
-CREATE INDEX IF NOT EXISTS
-  shipment_cargo_movements_salvage_item_idx
-ON shipment_cargo_movements(salvage_request_item_id)
-WHERE salvage_request_item_id IS NOT NULL;
-
-
--- =========================================================
--- 2. VERIFICATION OF SALVAGE MOVEMENT ELIGIBILITY
--- =========================================================
-
-CREATE OR REPLACE FUNCTION validate_salvage_cargo_movement()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  v_shipment_request_id UUID;
-  v_item_request_id UUID;
-  v_shipment_item_id UUID;
-BEGIN
-  SELECT
-    s.salvage_request_id
-  INTO v_shipment_request_id
-  FROM shipments s
-  WHERE s.id = NEW.shipment_id;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Відправлення не знайдено';
-  END IF;
-
-  IF v_shipment_request_id IS NULL THEN
-    IF NEW.salvage_request_item_id IS NOT NULL THEN
-      RAISE EXCEPTION
-        'Звичайне відправлення не може містити salvage-рух';
-    END IF;
-
-    RETURN NEW;
-  END IF;
-
-  IF NEW.salvage_request_item_id IS NULL THEN
-    RAISE EXCEPTION
-      'Для salvage-відправлення необхідно вказати позицію спеціальної заявки';
-  END IF;
-
-  SELECT sri.salvage_request_id
-  INTO v_item_request_id
-  FROM salvage_request_items sri
-  WHERE sri.id = NEW.salvage_request_item_id;
-
-  IF v_item_request_id IS DISTINCT FROM v_shipment_request_id THEN
-    RAISE EXCEPTION
-      'Позиція вантажу не належить salvage-заявці відправлення';
-  END IF;
-
-  SELECT si.id
-  INTO v_shipment_item_id
-  FROM shipment_items si
-  WHERE si.shipment_id = NEW.shipment_id
-    AND si.salvage_request_item_id = NEW.salvage_request_item_id
-  LIMIT 1;
-
-  IF v_shipment_item_id IS NULL THEN
-    RAISE EXCEPTION
-      'Для цієї позиції немає товару у відправленні';
-  END IF;
-
-  RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER salvage_cargo_movement_validation
-BEFORE INSERT
-ON shipment_cargo_movements
-FOR EACH ROW
-EXECUTE FUNCTION validate_salvage_cargo_movement();
-
-
--- =========================================================
--- 3. LOAD CONTROL
--- =========================================================
-
-CREATE OR REPLACE FUNCTION validate_salvage_cargo_loading()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  v_item_id UUID;
-  v_approved_quantity INTEGER;
-  v_loaded_quantity INTEGER;
-BEGIN
-  IF NEW.movement_type <> 'loaded' THEN
-    RETURN NEW;
-  END IF;
-
-  IF NEW.salvage_request_item_id IS NULL THEN
-    RETURN NEW;
-  END IF;
-
-  SELECT approved_quantity
-  INTO v_approved_quantity
-  FROM salvage_request_items
-  WHERE id = NEW.salvage_request_item_id
-  FOR UPDATE;
-
-  SELECT COALESCE(SUM(quantity), 0)
-  INTO v_loaded_quantity
-  FROM shipment_cargo_movements
-  WHERE salvage_request_item_id = NEW.salvage_request_item_id
-    AND movement_type = 'loaded';
-
-  IF v_loaded_quantity + NEW.quantity > v_approved_quantity THEN
-    RAISE EXCEPTION
-      'Завантаження перевищує погоджену кількість salvage-заявки';
-  END IF;
-
-  RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER salvage_cargo_loading_guard
-BEFORE INSERT
-ON shipment_cargo_movements
-FOR EACH ROW
-EXECUTE FUNCTION validate_salvage_cargo_loading();
-
-
--- =========================================================
--- 4. REVIEW OF THE PHYSICAL MOVEMENT OF SALVAGE GOODS
--- =========================================================
-
-CREATE OR REPLACE VIEW v_salvage_cargo_movements AS
+CREATE OR REPLACE VIEW v_closure_salvage_cargo_operations AS
 SELECT
-  r.id AS salvage_request_id,
-  r.request_number,
+    tr.id AS transfer_request_id,
+    tr.request_number,
+    tr.status AS request_status,
+    tr.storage_point_closure_id,
 
-  sri.id AS salvage_request_item_id,
-  sri.product_id,
+    tri.id AS transfer_request_item_id,
+    tri.product_id,
 
-  s.id AS shipment_id,
-  s.shipment_number,
-  s.status AS shipment_status,
+    trs.id AS transfer_request_source_id,
+    trs.source_storage_point_id,
+    trs.allocated_quantity,
+    trs.is_active,
+    trs.closure_block_id,
+    trs.closure_inspection_id,
 
-  scm.id AS movement_id,
-  scm.movement_type,
-  scm.quantity,
-  scm.created_at,
-  scm.created_by
+    s.id AS shipment_id,
+    s.shipment_number,
+    s.status AS shipment_status,
 
-FROM shipment_cargo_movements scm
+    si.id AS shipment_item_id,
+    si.planned_quantity,
+
+    sco.id AS cargo_operation_id,
+    sco.operation_type,
+    sco.quantity,
+    sco.operation_key,
+    sco.storage_point_id AS operation_storage_point_id,
+    sco.from_user_id,
+    sco.to_user_id,
+    sco.reason_code,
+    sco.accounting_act_number,
+    sco.comment,
+    sco.performed_by,
+    sco.occurred_at,
+    sco.created_at AS operation_created_at
+
+FROM transfer_requests tr
+
+JOIN transfer_request_items tri
+    ON tri.transfer_request_id = tr.id
+
+JOIN transfer_request_sources trs
+    ON trs.transfer_request_item_id = tri.id
+
+JOIN shipment_items si
+    ON si.transfer_request_source_id = trs.id
 
 JOIN shipments s
-  ON s.id = scm.shipment_id
+    ON s.id = si.shipment_id
 
-JOIN salvage_requests r
-  ON r.id = s.salvage_request_id
+JOIN shipment_cargo_operations sco
+    ON sco.shipment_item_id = si.id
 
-JOIN salvage_request_items sri
-  ON sri.id = scm.salvage_request_item_id;
+WHERE tr.request_type = 'closure_salvage';
 
 
 -- =========================================================
--- 5. SALVAGE CARGO MOVEMENT SUMMARY
+-- 2. CLOSURE SALVAGE CARGO OPERATION SUMMARY
 -- =========================================================
 
-CREATE OR REPLACE VIEW v_salvage_cargo_summary AS
+CREATE OR REPLACE VIEW v_closure_salvage_cargo_operation_summary AS
 SELECT
-  sri.salvage_request_id,
-  sri.id AS salvage_request_item_id,
-  sri.product_id,
-  sri.approved_quantity,
+    tr.id AS transfer_request_id,
+    tr.request_number,
+    tr.status AS request_status,
+    tr.storage_point_closure_id,
 
-  COALESCE(
-    SUM(scm.quantity) FILTER (
-      WHERE scm.movement_type = 'loaded'
-    ),
-    0
-  ) AS loaded_quantity,
+    tri.id AS transfer_request_item_id,
+    tri.product_id,
 
-  COALESCE(
-    SUM(scm.quantity) FILTER (
-      WHERE scm.movement_type = 'delivered'
-    ),
-    0
-  ) AS delivered_quantity,
+    trs.id AS transfer_request_source_id,
+    trs.source_storage_point_id,
+    trs.allocated_quantity,
+    trs.is_active,
+    trs.closure_block_id,
+    trs.closure_inspection_id,
 
-  COALESCE(
-    SUM(scm.quantity) FILTER (
-      WHERE scm.movement_type = 'returned'
-    ),
-    0
-  ) AS returned_quantity,
+    COALESCE(shipment_totals.shipment_count, 0)
+        AS shipment_count,
 
-  COALESCE(
-    SUM(scm.quantity) FILTER (
-      WHERE scm.movement_type = 'lost'
-    ),
-    0
-  ) AS lost_quantity,
+    COALESCE(shipment_totals.planned_quantity, 0)
+        AS planned_quantity,
 
-  COALESCE(
-    SUM(scm.quantity) FILTER (
-      WHERE scm.movement_type = 'written_off'
-    ),
-    0
-  ) AS written_off_quantity
+    COALESCE(operation_totals.loaded_quantity, 0)
+        AS loaded_quantity,
 
-FROM salvage_request_items sri
+    COALESCE(operation_totals.unloaded_before_departure_quantity, 0)
+        AS unloaded_before_departure_quantity,
 
-LEFT JOIN shipment_cargo_movements scm
-  ON scm.salvage_request_item_id = sri.id
+    COALESCE(operation_totals.received_quantity, 0)
+        AS received_quantity,
 
-GROUP BY
-  sri.salvage_request_id,
-  sri.id,
-  sri.product_id,
-  sri.approved_quantity;
+    COALESCE(operation_totals.returned_quantity, 0)
+        AS returned_quantity,
+
+    COALESCE(operation_totals.lost_quantity, 0)
+        AS lost_quantity,
+
+    COALESCE(operation_totals.written_off_quantity, 0)
+        AS written_off_quantity,
+
+    COALESCE(operation_totals.responsibility_transferred_quantity, 0)
+        AS responsibility_transferred_quantity,
+
+    (
+        COALESCE(operation_totals.loaded_quantity, 0)
+        - COALESCE(operation_totals.unloaded_before_departure_quantity, 0)
+        - COALESCE(operation_totals.received_quantity, 0)
+        - COALESCE(operation_totals.returned_quantity, 0)
+        - COALESCE(operation_totals.lost_quantity, 0)
+        - COALESCE(operation_totals.written_off_quantity, 0)
+    ) AS unresolved_quantity
+
+FROM transfer_requests tr
+
+JOIN transfer_request_items tri
+    ON tri.transfer_request_id = tr.id
+
+JOIN transfer_request_sources trs
+    ON trs.transfer_request_item_id = tri.id
+
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*) AS shipment_count,
+        COALESCE(SUM(si.planned_quantity), 0)
+            AS planned_quantity
+    FROM shipment_items si
+    WHERE si.transfer_request_source_id = trs.id
+) shipment_totals ON TRUE
+
+LEFT JOIN LATERAL (
+    SELECT
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'load'
+            ),
+            0
+        ) AS loaded_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'unload_before_departure'
+            ),
+            0
+        ) AS unloaded_before_departure_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'receive'
+            ),
+            0
+        ) AS received_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'return'
+            ),
+            0
+        ) AS returned_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'loss'
+            ),
+            0
+        ) AS lost_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'writeoff'
+            ),
+            0
+        ) AS written_off_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'responsibility_transfer'
+            ),
+            0
+        ) AS responsibility_transferred_quantity
+
+    FROM shipment_items si
+
+    JOIN shipment_cargo_operations sco
+        ON sco.shipment_item_id = si.id
+
+    WHERE si.transfer_request_source_id = trs.id
+) operation_totals ON TRUE
+
+WHERE tr.request_type = 'closure_salvage';
