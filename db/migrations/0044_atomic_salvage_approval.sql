@@ -11,7 +11,12 @@ DECLARE
     v_inventory RECORD;
     v_closure RECORD;
     v_inspection RECORD;
+    v_source_reserved BIGINT;
 BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'INVENTORY_RESERVATION_CANNOT_BE_DELETED';
+    END IF;
+
     IF NEW.transfer_request_source_id IS NULL THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_REQUIRED';
     END IF;
@@ -19,6 +24,14 @@ BEGIN
     IF NEW.reserved_quantity IS NULL
        OR NEW.reserved_quantity <= 0 THEN
         RAISE EXCEPTION 'INVALID_RESERVATION_QUANTITY';
+    END IF;
+
+    IF TG_OP = 'INSERT'
+       AND (
+           COALESCE(NEW.consumed_quantity, 0) <> 0
+           OR COALESCE(NEW.released_quantity, 0) <> 0
+       ) THEN
+        RAISE EXCEPTION 'NEW_RESERVATION_COUNTERS_MUST_BE_ZERO';
     END IF;
 
     SELECT
@@ -55,7 +68,20 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_APPROVED';
     END IF;
 
-    IF NEW.reserved_quantity > v_source.allocated_quantity THEN
+    SELECT COALESCE(
+        SUM(r.reserved_quantity::BIGINT - r.released_quantity::BIGINT),
+        0
+    )
+    INTO v_source_reserved
+    FROM inventory_reservations r
+    WHERE r.transfer_request_source_id = NEW.transfer_request_source_id
+      AND (TG_OP = 'INSERT' OR r.id <> NEW.id);
+
+    v_source_reserved := v_source_reserved
+        + NEW.reserved_quantity::BIGINT
+        - NEW.released_quantity::BIGINT;
+
+    IF v_source_reserved > v_source.allocated_quantity THEN
         RAISE EXCEPTION 'RESERVATION_EXCEEDS_SOURCE_ALLOCATION';
     END IF;
 
@@ -65,8 +91,7 @@ BEGIN
         i.product_id
     INTO v_inventory
     FROM inventory i
-    WHERE i.id = NEW.inventory_id
-    FOR KEY SHARE;
+    WHERE i.id = NEW.inventory_id;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'INVENTORY_NOT_FOUND';
@@ -200,6 +225,16 @@ END;
 $$;
 
 
+DROP TRIGGER IF EXISTS a_inventory_reservation_source_guard
+ON inventory_reservations;
+
+CREATE TRIGGER a_inventory_reservation_source_guard
+BEFORE INSERT OR UPDATE OR DELETE
+ON inventory_reservations
+FOR EACH ROW
+EXECUTE FUNCTION validate_inventory_reservation_source();
+
+
 -- =========================================================
 -- 2. VALIDATE RESERVATION BALANCE AND AVAILABILITY
 -- =========================================================
@@ -220,11 +255,9 @@ DECLARE
     v_other_reserved BIGINT;
     v_independent_blocked BIGINT;
     v_closure_blocked BIGINT;
-    v_physical_available BIGINT;
 
     v_block_committed BIGINT;
     v_inspection_committed BIGINT;
-    v_block_released BIGINT;
     v_inspection_released BIGINT;
 
     v_new_committed BIGINT;
@@ -323,17 +356,6 @@ BEGIN
     FROM inventory_blocks b
     WHERE b.inventory_id = NEW.inventory_id
       AND b.initial_quantity > b.unblocked_quantity;
-
-    v_physical_available :=
-        v_inventory.quantity::BIGINT
-        - v_inventory.blocked_quantity::BIGINT
-        - v_independent_blocked
-        - v_inventory.reserved_quantity::BIGINT
-        - (v_new_remaining - v_old_remaining);
-
-    IF v_physical_available < 0 THEN
-        RAISE EXCEPTION 'INSUFFICIENT_PHYSICAL_INVENTORY';
-    END IF;
 
     IF v_inventory.storage_point_status = 'closed' THEN
 
@@ -445,8 +467,6 @@ BEGIN
         WHERE m.inspection_id = v_inspection.id
           AND m.movement_type = 'release';
 
-        v_block_released := v_closure.released_quantity;
-
         v_block_committed :=
             v_block_committed + v_new_committed;
 
@@ -463,7 +483,7 @@ BEGIN
 
         IF v_block_committed
            > v_closure.initial_quantity::BIGINT
-             - v_block_released THEN
+             - v_closure.released_quantity::BIGINT THEN
             RAISE EXCEPTION
                 'INSUFFICIENT_CLOSURE_BLOCK_QUANTITY';
         END IF;
@@ -516,6 +536,7 @@ DECLARE
     v_inventory RECORD;
     v_reservation RECORD;
     v_existing RECORD;
+    v_request_id UUID;
 
     v_reserved_for_source BIGINT;
     v_available_quantity BIGINT;
@@ -557,6 +578,20 @@ BEGIN
         RETURN v_existing.reservation_id;
     END IF;
 
+    SELECT tr.id
+    INTO v_request_id
+    FROM transfer_requests tr
+    JOIN transfer_request_items tri
+        ON tri.transfer_request_id = tr.id
+    JOIN transfer_request_sources trs
+        ON trs.transfer_request_item_id = tri.id
+    WHERE trs.id = p_transfer_request_source_id
+    FOR UPDATE OF tr;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_NOT_FOUND';
+    END IF;
+
     SELECT
         trs.id,
         trs.transfer_request_item_id,
@@ -576,7 +611,8 @@ BEGIN
     JOIN transfer_requests tr
         ON tr.id = tri.transfer_request_id
     WHERE trs.id = p_transfer_request_source_id
-    FOR UPDATE OF trs, tr;
+      AND tr.id = v_request_id
+    FOR UPDATE OF trs;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_NOT_FOUND';
@@ -627,7 +663,6 @@ BEGIN
     SELECT COALESCE(
         SUM(
             ir.reserved_quantity::BIGINT
-            - ir.consumed_quantity::BIGINT
             - ir.released_quantity::BIGINT
         ),
         0
@@ -890,6 +925,27 @@ BEGIN
         approved_at = NOW(),
         updated_at = NOW()
     WHERE id = p_transfer_request_id;
+    
+    PERFORM trs.id
+    FROM transfer_request_sources trs
+    JOIN transfer_request_items tri
+        ON tri.id = trs.transfer_request_item_id
+    WHERE tri.transfer_request_id = p_transfer_request_id
+      AND trs.is_active = TRUE
+    ORDER BY trs.id
+    FOR UPDATE OF trs;
+
+    PERFORM i.id
+    FROM inventory i
+    JOIN transfer_request_sources trs
+        ON trs.source_storage_point_id = i.storage_point_id
+    JOIN transfer_request_items tri
+        ON tri.id = trs.transfer_request_item_id
+       AND tri.product_id = i.product_id
+    WHERE tri.transfer_request_id = p_transfer_request_id
+      AND trs.is_active = TRUE
+    ORDER BY i.id
+    FOR UPDATE OF i;
 
     FOR v_source IN
         SELECT
@@ -901,7 +957,6 @@ BEGIN
         WHERE tri.transfer_request_id = p_transfer_request_id
           AND trs.is_active = TRUE
         ORDER BY trs.id
-        FOR UPDATE OF trs
     LOOP
         PERFORM reserve_inventory(
             v_source.id,
