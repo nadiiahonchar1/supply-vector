@@ -189,7 +189,7 @@ BEGIN
   WHERE trs.closure_inspection_id = NEW.closure_inspection_id
     AND trs.is_active = TRUE
     AND trs.id IS DISTINCT FROM NEW.id
-    AND tr.status <> 'cancelled';
+    AND tr.status NOT IN ('cancelled', 'rejected');
 
   SELECT COALESCE(SUM(m.quantity), 0)
   INTO v_inspection_released_quantity
@@ -216,7 +216,7 @@ BEGIN
   WHERE trs.closure_block_id = NEW.closure_block_id
     AND trs.is_active = TRUE
     AND trs.id IS DISTINCT FROM NEW.id
-    AND tr.status <> 'cancelled';
+    AND tr.status NOT IN ('cancelled', 'rejected');
 
   v_remaining_block_quantity :=
     v_closure_block.initial_quantity::BIGINT
@@ -308,7 +308,7 @@ $$;
 
 
 -- =========================================================
--- 3. ENSURE VALIDATION TRIGGERS ARE PRESENT
+-- 3. ENSURE CLOSURE SOURCE VALIDATION TRIGGER IS PRESENT
 -- =========================================================
 
 DROP TRIGGER IF EXISTS transfer_request_closure_source_validation
@@ -364,7 +364,34 @@ $$;
 
 
 -- =========================================================
--- 5. CLOSURE SALVAGE SOURCE AVAILABILITY
+-- 5. ATTACH SOURCE AND REQUEST VALIDATION TRIGGERS
+-- =========================================================
+
+DROP TRIGGER IF EXISTS transfer_request_source_point_validation
+ON transfer_request_sources;
+
+CREATE TRIGGER transfer_request_source_point_validation
+BEFORE INSERT OR UPDATE OF
+  transfer_request_item_id,
+  source_storage_point_id,
+  closure_block_id,
+  closure_inspection_id
+ON transfer_request_sources
+FOR EACH ROW
+EXECUTE FUNCTION validate_transfer_request_source_point();
+
+DROP TRIGGER IF EXISTS transfer_request_type_immutability
+ON transfer_requests;
+
+CREATE TRIGGER transfer_request_type_immutability
+BEFORE UPDATE OF request_type, storage_point_closure_id
+ON transfer_requests
+FOR EACH ROW
+EXECUTE FUNCTION prevent_transfer_request_type_change();
+
+
+-- =========================================================
+-- 6. CLOSURE SALVAGE SOURCE AVAILABILITY
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_transfer_request_closure_source_availability AS
@@ -434,7 +461,7 @@ LEFT JOIN LATERAL (
     ON tr.id = tri.transfer_request_id
   WHERE trs.closure_block_id = cb.id
     AND trs.is_active = TRUE
-    AND tr.status <> 'cancelled'
+    AND tr.status NOT IN ('cancelled', 'rejected')
 ) allocations ON TRUE
 
 LEFT JOIN LATERAL (
@@ -448,7 +475,7 @@ LEFT JOIN LATERAL (
     ON tr.id = tri.transfer_request_id
   WHERE trs.closure_inspection_id = ci.id
     AND trs.is_active = TRUE
-    AND tr.status <> 'cancelled'
+    AND tr.status NOT IN ('cancelled', 'rejected')
 ) inspection_allocations ON TRUE
 
 LEFT JOIN LATERAL (
