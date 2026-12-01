@@ -1,310 +1,324 @@
 -- =========================================================
--- 1. LOG OF LOSSES AND WRITE-OFFS
+-- 1. LOSS AND WRITEOFF RECONCILIATION
 -- =========================================================
 
-CREATE TABLE salvage_loss_writeoff_records (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+CREATE OR REPLACE VIEW
+    v_closure_salvage_loss_writeoff_reconciliation
+AS
+WITH expected_dispositions AS (
+    SELECT
+        d.id AS disposition_id,
+        d.operation_key,
+        d.transfer_request_item_id,
+        d.shipment_item_id,
+        d.disposition_type,
+        d.quantity,
+        d.reason,
+        d.accounting_act_number,
+        d.created_by,
+        d.responsible_user_id,
 
-  disposition_id UUID NOT NULL UNIQUE
-    REFERENCES salvage_cargo_dispositions(id),
+        tri.transfer_request_id,
+        tri.product_id
 
-  salvage_request_item_id UUID NOT NULL
-    REFERENCES salvage_request_items(id),
+    FROM closure_salvage_cargo_dispositions d
 
-  shipment_item_id UUID NOT NULL
-    REFERENCES shipment_items(id),
+    JOIN transfer_request_items tri
+        ON tri.id = d.transfer_request_item_id
 
-  operation_type TEXT NOT NULL,
+    WHERE d.disposition_type IN ('loss', 'writeoff')
+),
 
-  quantity INTEGER NOT NULL,
+recorded_operations AS (
+    SELECT
+        sco.id AS cargo_operation_id,
+        sco.operation_key,
+        sco.shipment_item_id,
+        sco.operation_type,
+        sco.quantity,
+        sco.reason_code,
+        sco.accounting_act_number,
+        sco.performed_by,
+        sco.occurred_at
 
-  reason TEXT NOT NULL,
+    FROM shipment_cargo_operations sco
 
-  act_number TEXT,
+    WHERE sco.operation_type IN ('loss', 'writeoff')
+),
 
-  responsible_user_id UUID NOT NULL
-    REFERENCES users(id),
+disposition_reconciliation AS (
+    SELECT
+        d.disposition_id,
+        d.operation_key,
+        d.transfer_request_id,
+        d.transfer_request_item_id,
+        d.shipment_item_id,
+        d.product_id,
 
-  recorded_by UUID NOT NULL
-    REFERENCES users(id),
+        d.disposition_type,
+        d.quantity AS expected_quantity,
+        d.reason AS expected_reason,
+        d.accounting_act_number AS expected_accounting_act_number,
+        d.created_by AS expected_actor,
+        d.responsible_user_id,
 
-  comment TEXT,
+        o.cargo_operation_id,
+        o.operation_type,
+        o.quantity AS executed_quantity,
+        o.reason_code AS executed_reason,
+        o.accounting_act_number AS executed_accounting_act_number,
+        o.performed_by AS executed_by,
+        o.occurred_at,
 
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        CASE
+            WHEN o.cargo_operation_id IS NULL
+                THEN 'missing_cargo_operation'
 
-  CONSTRAINT salvage_loss_writeoff_type_check
-    CHECK (
-      operation_type IN ('lost', 'written_off')
-    ),
+            WHEN o.shipment_item_id
+                 IS DISTINCT FROM d.shipment_item_id
+                THEN 'shipment_item_mismatch'
 
-  CONSTRAINT salvage_loss_writeoff_quantity_check
-    CHECK (quantity > 0),
+            WHEN o.operation_type
+                 IS DISTINCT FROM d.disposition_type
+                THEN 'operation_type_mismatch'
 
-  CONSTRAINT salvage_loss_writeoff_reason_check
-    CHECK (LENGTH(TRIM(reason)) > 0),
+            WHEN o.quantity
+                 IS DISTINCT FROM d.quantity
+                THEN 'quantity_mismatch'
 
-  CONSTRAINT salvage_writeoff_act_check
-    CHECK (
-      operation_type <> 'written_off'
-      OR NULLIF(TRIM(act_number), '') IS NOT NULL
-    )
-);
+            WHEN o.reason_code
+                 IS DISTINCT FROM d.reason
+                THEN 'reason_mismatch'
 
-CREATE INDEX salvage_loss_writeoff_item_idx
-  ON salvage_loss_writeoff_records(
-    salvage_request_item_id,
-    created_at
-  );
+            WHEN o.accounting_act_number
+                 IS DISTINCT FROM d.accounting_act_number
+                THEN 'accounting_act_mismatch'
 
+            WHEN o.performed_by
+                 IS DISTINCT FROM d.created_by
+                THEN 'actor_mismatch'
 
--- =========================================================
--- 2. VERIFICATION OF DECISION COMPLIANCE
--- =========================================================
+            ELSE 'consistent'
+        END AS reconciliation_status
 
-CREATE OR REPLACE FUNCTION validate_salvage_loss_writeoff()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  v_disposition RECORD;
-BEGIN
-  SELECT
-    d.id,
-    d.disposition_type,
-    d.quantity,
-    d.salvage_request_item_id,
-    d.shipment_item_id
-  INTO v_disposition
-  FROM salvage_cargo_dispositions d
-  WHERE d.id = NEW.disposition_id
-  FOR UPDATE;
+    FROM expected_dispositions d
 
-  IF NOT FOUND THEN
-    RAISE EXCEPTION
-      'Рішення щодо долі вантажу не знайдено';
-  END IF;
+    LEFT JOIN recorded_operations o
+        ON o.operation_key = d.operation_key
+),
 
-  IF v_disposition.disposition_type
-     <> NEW.operation_type THEN
-    RAISE EXCEPTION
-      'Тип операції не відповідає рішенню';
-  END IF;
+orphan_operations AS (
+    SELECT
+        NULL::UUID AS disposition_id,
+        o.operation_key,
 
-  IF v_disposition.quantity <> NEW.quantity THEN
-    RAISE EXCEPTION
-      'Кількість не відповідає рішенню';
-  END IF;
+        tri.transfer_request_id,
+        tri.id AS transfer_request_item_id,
+        o.shipment_item_id,
+        si.product_id,
 
-  IF v_disposition.salvage_request_item_id
-     <> NEW.salvage_request_item_id THEN
-    RAISE EXCEPTION
-      'Неправильна позиція salvage-заявки';
-  END IF;
+        o.operation_type AS disposition_type,
+        NULL::BIGINT AS expected_quantity,
+        NULL::TEXT AS expected_reason,
+        NULL::TEXT AS expected_accounting_act_number,
+        NULL::UUID AS expected_actor,
+        NULL::UUID AS responsible_user_id,
 
-  IF v_disposition.shipment_item_id
-     <> NEW.shipment_item_id THEN
-    RAISE EXCEPTION
-      'Неправильна позиція відправлення';
-  END IF;
+        o.cargo_operation_id,
+        o.operation_type,
+        o.quantity::BIGINT AS executed_quantity,
+        o.reason_code AS executed_reason,
+        o.accounting_act_number AS executed_accounting_act_number,
+        o.performed_by AS executed_by,
+        o.occurred_at,
 
-  RETURN NEW;
-END;
-$$;
+        'operation_without_disposition'::TEXT
+            AS reconciliation_status
 
-CREATE TRIGGER salvage_loss_writeoff_validation
-BEFORE INSERT
-ON salvage_loss_writeoff_records
-FOR EACH ROW
-EXECUTE FUNCTION validate_salvage_loss_writeoff();
+    FROM recorded_operations o
 
+    JOIN shipment_items si
+        ON si.id = o.shipment_item_id
 
--- =========================================================
--- 3. DEFENDING HISTORY
--- =========================================================
+    JOIN transfer_request_sources trs
+        ON trs.id = si.transfer_request_source_id
 
-CREATE OR REPLACE FUNCTION prevent_salvage_loss_writeoff_mutation()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-BEGIN
-  RAISE EXCEPTION
-    'Запис про втрату або списання не можна змінювати чи видаляти';
-END;
-$$;
+    JOIN transfer_request_items tri
+        ON tri.id = trs.transfer_request_item_id
 
-CREATE TRIGGER salvage_loss_writeoff_immutable
-BEFORE UPDATE OR DELETE
-ON salvage_loss_writeoff_records
-FOR EACH ROW
-EXECUTE FUNCTION prevent_salvage_loss_writeoff_mutation();
+    JOIN transfer_requests tr
+        ON tr.id = tri.transfer_request_id
 
+    WHERE tr.request_type = 'closure_salvage'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM expected_dispositions d
+          WHERE d.operation_key = o.operation_key
+      )
+)
 
--- =========================================================
--- 4. VERIFICATION OF A PHYSICAL EVENT
--- =========================================================
-
-CREATE OR REPLACE FUNCTION validate_salvage_loss_writeoff_event()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  v_record RECORD;
-BEGIN
-  IF NEW.event_type NOT IN ('lost', 'written_off') THEN
-    RETURN NEW;
-  END IF;
-
-  IF NEW.disposition_id IS NULL THEN
-    RAISE EXCEPTION
-      'Необхідне рішення щодо втрати або списання';
-  END IF;
-
-  SELECT *
-  INTO v_record
-  FROM salvage_loss_writeoff_records
-  WHERE disposition_id = NEW.disposition_id;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION
-      'Запис про втрату або списання не знайдено';
-  END IF;
-
-  IF v_record.operation_type <> NEW.event_type THEN
-    RAISE EXCEPTION
-      'Тип фізичної події не відповідає запису';
-  END IF;
-
-  IF v_record.salvage_request_item_id
-     <> NEW.salvage_request_item_id THEN
-    RAISE EXCEPTION
-      'Позиція salvage-заявки не відповідає запису';
-  END IF;
-
-  IF v_record.shipment_item_id
-     <> NEW.shipment_item_id THEN
-    RAISE EXCEPTION
-      'Позиція відправлення не відповідає запису';
-  END IF;
-
-  IF v_record.quantity <> NEW.quantity THEN
-    RAISE EXCEPTION
-      'Кількість фізичної події не відповідає запису';
-  END IF;
-
-  RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER salvage_loss_writeoff_event_guard
-BEFORE INSERT
-ON salvage_item_execution_events
-FOR EACH ROW
-EXECUTE FUNCTION validate_salvage_loss_writeoff_event();
-
-
--- =========================================================
--- 5. REVIEW OF LOSSES AND WRITE-OFFS
--- =========================================================
-
-CREATE OR REPLACE VIEW v_salvage_loss_writeoff_overview AS
 SELECT
-  rec.id AS record_id,
+    disposition_id,
+    operation_key,
+    transfer_request_id,
+    transfer_request_item_id,
+    shipment_item_id,
+    product_id,
 
-  rec.salvage_request_item_id,
-  sri.salvage_request_id,
-  r.request_number,
+    disposition_type,
+    expected_quantity,
+    executed_quantity,
 
-  rec.shipment_item_id,
-  s.id AS shipment_id,
-  s.shipment_number,
+    expected_reason,
+    executed_reason,
 
-  rec.operation_type,
-  rec.quantity,
-  rec.reason,
-  rec.act_number,
+    expected_accounting_act_number,
+    executed_accounting_act_number,
 
-  rec.responsible_user_id,
-  rec.recorded_by,
-  rec.created_at,
+    expected_actor,
+    executed_by,
+    responsible_user_id,
 
-  e.id AS execution_event_id
+    cargo_operation_id,
+    occurred_at,
 
-FROM salvage_loss_writeoff_records rec
+    reconciliation_status
 
-JOIN salvage_request_items sri
-  ON sri.id = rec.salvage_request_item_id
+FROM disposition_reconciliation
 
-JOIN salvage_requests r
-  ON r.id = sri.salvage_request_id
+UNION ALL
 
-JOIN shipment_items si
-  ON si.id = rec.shipment_item_id
-
-JOIN shipments s
-  ON s.id = si.shipment_id
-
-LEFT JOIN salvage_item_execution_events e
-  ON e.disposition_id = rec.disposition_id;
-
-
--- =========================================================
--- 6. FINAL CONTROL OVER THE FATE OF SALVAGE GOODS
--- =========================================================
-
-CREATE OR REPLACE VIEW v_salvage_item_final_accounting AS
 SELECT
-  sri.salvage_request_id,
-  sri.id AS salvage_request_item_id,
-  sri.product_id,
-  sri.approved_quantity,
+    disposition_id,
+    operation_key,
+    transfer_request_id,
+    transfer_request_item_id,
+    shipment_item_id,
+    product_id,
 
-  COALESCE(events.received_quantity, 0)
-    AS received_quantity,
+    disposition_type,
+    expected_quantity,
+    executed_quantity,
 
-  COALESCE(events.returned_quantity, 0)
-    AS returned_quantity,
+    expected_reason,
+    executed_reason,
 
-  COALESCE(events.lost_quantity, 0)
-    AS lost_quantity,
+    expected_accounting_act_number,
+    executed_accounting_act_number,
 
-  COALESCE(events.written_off_quantity, 0)
-    AS written_off_quantity,
+    expected_actor,
+    executed_by,
+    responsible_user_id,
 
-  COALESCE(events.received_quantity, 0)
-  + COALESCE(events.returned_quantity, 0)
-  + COALESCE(events.lost_quantity, 0)
-  + COALESCE(events.written_off_quantity, 0)
-    AS accounted_quantity,
+    cargo_operation_id,
+    occurred_at,
 
-  sri.approved_quantity
-  - (
-      COALESCE(events.received_quantity, 0)
-      + COALESCE(events.returned_quantity, 0)
-      + COALESCE(events.lost_quantity, 0)
-      + COALESCE(events.written_off_quantity, 0)
-    )
-    AS unresolved_quantity
+    reconciliation_status
 
-FROM salvage_request_items sri
+FROM orphan_operations;
 
-LEFT JOIN LATERAL (
-  SELECT
-    SUM(quantity) FILTER (
-      WHERE event_type = 'received'
-    ) AS received_quantity,
 
-    SUM(quantity) FILTER (
-      WHERE event_type = 'returned'
-    ) AS returned_quantity,
+-- =========================================================
+-- 2. REQUEST-LEVEL LOSS AND WRITEOFF SUMMARY
+-- =========================================================
 
-    SUM(quantity) FILTER (
-      WHERE event_type = 'lost'
-    ) AS lost_quantity,
+CREATE OR REPLACE VIEW
+    v_closure_salvage_loss_writeoff_summary
+AS
+SELECT
+    tr.id AS transfer_request_id,
+    tr.request_number,
+    tr.status AS request_status,
 
-    SUM(quantity) FILTER (
-      WHERE event_type = 'written_off'
-    ) AS written_off_quantity
+    COUNT(r.disposition_id)::BIGINT
+        AS disposition_count,
 
-  FROM salvage_item_execution_events
-  WHERE salvage_request_item_id = sri.id
-) events ON TRUE;
+    COUNT(r.disposition_id) FILTER (
+        WHERE r.disposition_type = 'loss'
+    )::BIGINT AS loss_disposition_count,
+
+    COUNT(r.disposition_id) FILTER (
+        WHERE r.disposition_type = 'writeoff'
+    )::BIGINT AS writeoff_disposition_count,
+
+    COALESCE(
+        SUM(r.expected_quantity) FILTER (
+            WHERE r.disposition_type = 'loss'
+        ),
+        0
+    )::BIGINT AS expected_loss_quantity,
+
+    COALESCE(
+        SUM(r.expected_quantity) FILTER (
+            WHERE r.disposition_type = 'writeoff'
+        ),
+        0
+    )::BIGINT AS expected_writeoff_quantity,
+
+    COALESCE(
+        SUM(r.executed_quantity) FILTER (
+            WHERE r.disposition_type = 'loss'
+        ),
+        0
+    )::BIGINT AS executed_loss_quantity,
+
+    COALESCE(
+        SUM(r.executed_quantity) FILTER (
+            WHERE r.disposition_type = 'writeoff'
+        ),
+        0
+    )::BIGINT AS executed_writeoff_quantity,
+
+    COUNT(*) FILTER (
+        WHERE r.reconciliation_status = 'consistent'
+    )::BIGINT AS consistent_operation_count,
+
+    COUNT(*) FILTER (
+        WHERE r.reconciliation_status <> 'consistent'
+    )::BIGINT AS inconsistent_operation_count,
+
+    CASE
+        WHEN COUNT(r.operation_key) = 0
+            THEN 'no_loss_or_writeoff'
+
+        WHEN BOOL_AND(
+            r.reconciliation_status = 'consistent'
+        )
+            THEN 'consistent'
+
+        ELSE 'requires_review'
+    END AS reconciliation_status
+
+FROM transfer_requests tr
+
+LEFT JOIN v_closure_salvage_loss_writeoff_reconciliation r
+    ON r.transfer_request_id = tr.id
+
+WHERE tr.request_type = 'closure_salvage'
+
+GROUP BY
+    tr.id,
+    tr.request_number,
+    tr.status;
+
+
+-- =========================================================
+-- 3. INDEXES
+-- =========================================================
+
+CREATE INDEX IF NOT EXISTS
+    idx_closure_salvage_dispositions_loss_writeoff
+ON closure_salvage_cargo_dispositions (
+    operation_key,
+    disposition_type
+)
+WHERE disposition_type IN ('loss', 'writeoff');
+
+
+CREATE INDEX IF NOT EXISTS
+    idx_shipment_cargo_operations_loss_writeoff
+ON shipment_cargo_operations (
+    operation_key,
+    shipment_item_id
+)
+WHERE operation_type IN ('loss', 'writeoff');
