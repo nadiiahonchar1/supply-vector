@@ -1,348 +1,295 @@
 -- =========================================================
--- 1. SALVAGE POSITION EXECUTION LOG
+-- 1. CLOSURE SALVAGE DELIVERY STATUS VIEW
 -- =========================================================
 
-CREATE TABLE salvage_item_execution_events (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-
-  salvage_request_item_id UUID NOT NULL
-    REFERENCES salvage_request_items(id),
-
-  shipment_item_id UUID
-    REFERENCES shipment_items(id),
-
-  event_type TEXT NOT NULL,
-
-  quantity INTEGER NOT NULL,
-
-  created_by UUID NOT NULL
-    REFERENCES users(id),
-
-  comment TEXT,
-
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-
-  CONSTRAINT salvage_execution_event_type_check
-    CHECK (
-      event_type IN (
-        'loaded',
-        'received',
-        'returned',
-        'lost',
-        'written_off'
-      )
-    ),
-
-  CONSTRAINT salvage_execution_quantity_check
-    CHECK (quantity > 0),
-
-  CONSTRAINT salvage_execution_comment_check
-    CHECK (
-      comment IS NULL OR LENGTH(comment) <= 2000
-    )
-);
-
-CREATE INDEX salvage_execution_events_item_idx
-  ON salvage_item_execution_events(
-    salvage_request_item_id,
-    created_at
-  );
-
-
--- =========================================================
--- 2. PROTECTION OF THE EXECUTION LOG
--- =========================================================
-
-CREATE OR REPLACE FUNCTION prevent_salvage_execution_event_mutation()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-BEGIN
-  RAISE EXCEPTION
-    'Журнал фізичного виконання salvage-заявки незмінний';
-END;
-$$;
-
-CREATE TRIGGER salvage_execution_events_immutable
-BEFORE UPDATE OR DELETE
-ON salvage_item_execution_events
-FOR EACH ROW
-EXECUTE FUNCTION prevent_salvage_execution_event_mutation();
-
-
--- =========================================================
--- 3. APPLICATION STATUS SYNCHRONIZATION
--- =========================================================
-
-CREATE OR REPLACE FUNCTION refresh_salvage_request_status(
-  p_request_id UUID,
-  p_user_id UUID
-)
-RETURNS TEXT
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  v_total INTEGER;
-  v_resolved INTEGER;
-  v_loaded INTEGER;
-  v_received INTEGER;
-  v_current_status TEXT;
-  v_new_status TEXT;
-BEGIN
-  SELECT status
-  INTO v_current_status
-  FROM salvage_requests
-  WHERE id = p_request_id
-  FOR UPDATE;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Salvage-заявку не знайдено';
-  END IF;
-
-  IF v_current_status IN ('cancelled', 'rejected', 'fulfilled') THEN
-    RETURN v_current_status;
-  END IF;
-
-  SELECT
-    COALESCE(SUM(sri.approved_quantity), 0),
-
-    COALESCE(SUM(
-      CASE
-        WHEN ir.id IS NULL THEN 0
-        ELSE
-          ir.consumed_quantity
-          + ir.released_quantity
-      END
-    ), 0),
-
-    COALESCE(SUM(ir.consumed_quantity), 0)
-
-  INTO
-    v_total,
-    v_resolved,
-    v_loaded
-
-  FROM salvage_request_items sri
-
-  LEFT JOIN inventory_reservations ir
-    ON ir.salvage_request_item_id = sri.id
-
-  WHERE sri.salvage_request_id = p_request_id;
-
-  SELECT COALESCE(
-    SUM(e.quantity),
-    0
-  )
-  INTO v_received
-  FROM salvage_item_execution_events e
-  JOIN salvage_request_items sri
-    ON sri.id = e.salvage_request_item_id
-  WHERE sri.salvage_request_id = p_request_id
-    AND e.event_type = 'received';
-
-  IF v_total > 0 AND v_received >= v_total THEN
-    v_new_status := 'fulfilled';
-
-  ELSIF v_loaded > 0 THEN
-    v_new_status := 'in_progress';
-
-  ELSE
-    v_new_status := 'approved';
-  END IF;
-
-  IF v_new_status <> v_current_status THEN
-    UPDATE salvage_requests
-    SET
-      status = v_new_status,
-      updated_at = NOW()
-    WHERE id = p_request_id;
-
-    INSERT INTO salvage_request_status_history (
-      salvage_request_id,
-      old_status,
-      new_status,
-      changed_by,
-      reason
-    )
-    VALUES (
-      p_request_id,
-      v_current_status,
-      v_new_status,
-      p_user_id,
-      'Автоматичне оновлення за результатами фізичного виконання'
-    );
-  END IF;
-
-  RETURN v_new_status;
-END;
-$$;
-
-
--- =========================================================
--- 4. VERIFICATION OF PHYSICAL RECEIPT QUANTITY
--- =========================================================
-
-CREATE OR REPLACE FUNCTION validate_salvage_received_quantity()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  v_item_id UUID;
-  v_approved INTEGER;
-  v_loaded INTEGER;
-  v_received INTEGER;
-BEGIN
-  IF NEW.event_type <> 'received' THEN
-    RETURN NEW;
-  END IF;
-
-  SELECT approved_quantity
-  INTO v_approved
-  FROM salvage_request_items
-  WHERE id = NEW.salvage_request_item_id
-  FOR UPDATE;
-
-  IF v_approved IS NULL THEN
-    RAISE EXCEPTION
-      'Позиція не має погодженої кількості';
-  END IF;
-
-  SELECT COALESCE(
-    SUM(e.quantity),
-    0
-  )
-  INTO v_loaded
-  FROM salvage_item_execution_events e
-  WHERE e.salvage_request_item_id = NEW.salvage_request_item_id
-    AND e.event_type = 'loaded';
-
-  SELECT COALESCE(
-    SUM(e.quantity),
-    0
-  )
-  INTO v_received
-  FROM salvage_item_execution_events e
-  WHERE e.salvage_request_item_id = NEW.salvage_request_item_id
-    AND e.event_type = 'received';
-
-  IF v_received + NEW.quantity > v_loaded THEN
-    RAISE EXCEPTION
-      'Не можна прийняти більше товару, ніж було завантажено';
-  END IF;
-
-  IF v_received + NEW.quantity > v_approved THEN
-    RAISE EXCEPTION
-      'Приймання перевищує погоджену кількість';
-  END IF;
-
-  RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER salvage_received_quantity_guard
-BEFORE INSERT
-ON salvage_item_execution_events
-FOR EACH ROW
-EXECUTE FUNCTION validate_salvage_received_quantity();
-
-
--- =========================================================
--- 5. STATUS UPDATE AFTER RECORDING RECEIPT
--- =========================================================
-
-CREATE OR REPLACE FUNCTION after_salvage_execution_event()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-DECLARE
-  v_request_id UUID;
-BEGIN
-  SELECT salvage_request_id
-  INTO v_request_id
-  FROM salvage_request_items
-  WHERE id = NEW.salvage_request_item_id;
-
-  PERFORM refresh_salvage_request_status(
-    v_request_id,
-    NEW.created_by
-  );
-
-  RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER salvage_execution_status_sync
-AFTER INSERT
-ON salvage_item_execution_events
-FOR EACH ROW
-EXECUTE FUNCTION after_salvage_execution_event();
-
-
--- =========================================================
--- 6. VIEW REQUEST STATUS
--- =========================================================
-
-CREATE OR REPLACE VIEW v_salvage_request_delivery_status AS
+CREATE OR REPLACE VIEW v_closure_salvage_delivery_status AS
 SELECT
-  r.id AS salvage_request_id,
-  r.request_number,
-  r.status,
+    tr.id AS transfer_request_id,
+    tr.request_number,
+    tr.status AS request_status,
+    tr.priority,
+    tr.storage_point_closure_id,
+    tr.destination_storage_point_id,
 
-  sri.id AS salvage_request_item_id,
-  sri.product_id,
-  sri.approved_quantity,
+    tri.id AS transfer_request_item_id,
+    tri.product_id,
+    tri.requested_quantity,
+    tri.cancelled_quantity,
 
-  COALESCE(events.loaded_quantity, 0)
-    AS loaded_quantity,
+    COALESCE(source_totals.allocated_quantity, 0)
+        AS allocated_quantity,
 
-  COALESCE(events.received_quantity, 0)
-    AS received_quantity,
+    COALESCE(source_totals.reserved_quantity, 0)
+        AS reserved_quantity,
 
-  COALESCE(events.returned_quantity, 0)
-    AS returned_quantity,
+    COALESCE(source_totals.consumed_quantity, 0)
+        AS consumed_quantity,
 
-  COALESCE(events.lost_quantity, 0)
-    AS lost_quantity,
+    COALESCE(source_totals.released_quantity, 0)
+        AS released_quantity,
 
-  COALESCE(events.written_off_quantity, 0)
-    AS written_off_quantity,
+    COALESCE(cargo_totals.loaded_quantity, 0)
+        AS loaded_quantity,
 
-  GREATEST(
-    sri.approved_quantity
-    - COALESCE(events.received_quantity, 0)
-    - COALESCE(events.returned_quantity, 0)
-    - COALESCE(events.lost_quantity, 0)
-    - COALESCE(events.written_off_quantity, 0),
-    0
-  ) AS unresolved_quantity
+    COALESCE(cargo_totals.unloaded_quantity, 0)
+        AS unloaded_before_departure_quantity,
 
-FROM salvage_requests r
+    COALESCE(cargo_totals.received_quantity, 0)
+        AS received_quantity,
 
-JOIN salvage_request_items sri
-  ON sri.salvage_request_id = r.id
+    COALESCE(cargo_totals.returned_quantity, 0)
+        AS returned_quantity,
+
+    COALESCE(cargo_totals.lost_quantity, 0)
+        AS lost_quantity,
+
+    COALESCE(cargo_totals.written_off_quantity, 0)
+        AS written_off_quantity,
+
+    COALESCE(cargo_totals.responsibility_transferred_quantity, 0)
+        AS responsibility_transferred_quantity,
+
+    COALESCE(cargo_totals.unresolved_quantity, 0)
+        AS unresolved_quantity,
+
+    GREATEST(
+        COALESCE(source_totals.allocated_quantity, 0)
+        - COALESCE(cargo_totals.received_quantity, 0)
+        - COALESCE(cargo_totals.returned_quantity, 0)
+        - COALESCE(cargo_totals.lost_quantity, 0)
+        - COALESCE(cargo_totals.written_off_quantity, 0)
+        - COALESCE(tri.cancelled_quantity, 0),
+        0
+    ) AS remaining_quantity,
+
+    COALESCE(source_totals.active_source_count, 0)
+        AS active_source_count,
+
+    COALESCE(source_totals.shipment_count, 0)
+        AS shipment_count
+
+FROM transfer_requests tr
+
+JOIN transfer_request_items tri
+    ON tri.transfer_request_id = tr.id
+
 
 LEFT JOIN LATERAL (
-  SELECT
-    SUM(quantity) FILTER (
-      WHERE event_type = 'loaded'
-    ) AS loaded_quantity,
+    SELECT
+        COALESCE(
+            SUM(trs.allocated_quantity)
+                FILTER (WHERE trs.is_active = TRUE),
+            0
+        )::BIGINT AS allocated_quantity,
 
-    SUM(quantity) FILTER (
-      WHERE event_type = 'received'
-    ) AS received_quantity,
+        COALESCE(
+            SUM(ir.reserved_quantity),
+            0
+        )::BIGINT AS reserved_quantity,
 
-    SUM(quantity) FILTER (
-      WHERE event_type = 'returned'
-    ) AS returned_quantity,
+        COALESCE(
+            SUM(ir.consumed_quantity),
+            0
+        )::BIGINT AS consumed_quantity,
 
-    SUM(quantity) FILTER (
-      WHERE event_type = 'lost'
-    ) AS lost_quantity,
+        COALESCE(
+            SUM(ir.released_quantity),
+            0
+        )::BIGINT AS released_quantity,
 
-    SUM(quantity) FILTER (
-      WHERE event_type = 'written_off'
-    ) AS written_off_quantity
+        COUNT(*) FILTER (
+            WHERE trs.is_active = TRUE
+        )::INTEGER AS active_source_count,
 
-  FROM salvage_item_execution_events
-  WHERE salvage_request_item_id = sri.id
-) events ON TRUE;
+        COUNT(DISTINCT si.shipment_id)::INTEGER
+            AS shipment_count
+
+    FROM transfer_request_sources trs
+
+    LEFT JOIN inventory_reservations ir
+        ON ir.transfer_request_source_id = trs.id
+
+    LEFT JOIN shipment_items si
+        ON si.transfer_request_source_id = trs.id
+
+    LEFT JOIN shipments s
+        ON s.id = si.shipment_id
+       AND s.status <> 'cancelled'
+
+    WHERE trs.transfer_request_item_id = tri.id
+      AND trs.closure_block_id IS NOT NULL
+) source_totals ON TRUE
+
+LEFT JOIN LATERAL (
+    SELECT
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'load'
+            ),
+            0
+        )::BIGINT AS loaded_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'unload_before_departure'
+            ),
+            0
+        )::BIGINT AS unloaded_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'receive'
+            ),
+            0
+        )::BIGINT AS received_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'return'
+            ),
+            0
+        )::BIGINT AS returned_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'loss'
+            ),
+            0
+        )::BIGINT AS lost_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'writeoff'
+            ),
+            0
+        )::BIGINT AS written_off_quantity,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'responsibility_transfer'
+            ),
+            0
+        )::BIGINT AS responsibility_transferred_quantity,
+
+        (
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type = 'load'
+                ),
+                0
+            )
+            -
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type = 'unload_before_departure'
+                ),
+                0
+            )
+            -
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type = 'receive'
+                ),
+                0
+            )
+            -
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type = 'return'
+                ),
+                0
+            )
+            -
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type = 'loss'
+                ),
+                0
+            )
+            -
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type = 'writeoff'
+                ),
+                0
+            )
+        )::BIGINT AS unresolved_quantity
+
+    FROM transfer_request_sources trs
+
+    JOIN shipment_items si
+        ON si.transfer_request_source_id = trs.id
+
+    JOIN shipments s
+        ON s.id = si.shipment_id
+
+    JOIN shipment_cargo_operations sco
+        ON sco.shipment_item_id = si.id
+
+    WHERE trs.transfer_request_item_id = tri.id
+      AND trs.closure_block_id IS NOT NULL
+      AND s.status <> 'cancelled'
+) cargo_totals ON TRUE
+
+WHERE tr.request_type = 'closure_salvage';
+
+
+-- =========================================================
+-- 2. CLOSURE SALVAGE REQUEST SUMMARY VIEW
+-- =========================================================
+
+CREATE OR REPLACE VIEW v_closure_salvage_request_execution AS
+SELECT
+    d.transfer_request_id,
+    d.request_number,
+    d.request_status,
+    d.priority,
+    d.storage_point_closure_id,
+    d.destination_storage_point_id,
+
+    COUNT(*)::INTEGER AS item_count,
+
+    SUM(d.allocated_quantity)::BIGINT
+        AS allocated_quantity,
+
+    SUM(d.received_quantity)::BIGINT
+        AS received_quantity,
+
+    SUM(d.returned_quantity)::BIGINT
+        AS returned_quantity,
+
+    SUM(d.lost_quantity)::BIGINT
+        AS lost_quantity,
+
+    SUM(d.written_off_quantity)::BIGINT
+        AS written_off_quantity,
+
+    SUM(d.unresolved_quantity)::BIGINT
+        AS unresolved_quantity,
+
+    SUM(d.remaining_quantity)::BIGINT
+        AS remaining_quantity,
+
+    SUM(d.cancelled_quantity)::BIGINT
+        AS cancelled_quantity,
+
+    SUM(d.shipment_count)::BIGINT
+        AS shipment_count,
+
+    BOOL_AND(
+        d.unresolved_quantity = 0
+    ) AS has_no_unresolved_cargo,
+
+    BOOL_AND(
+        d.remaining_quantity = 0
+    ) AS is_fully_resolved
+
+FROM v_closure_salvage_delivery_status d
+
+GROUP BY
+    d.transfer_request_id,
+    d.request_number,
+    d.request_status,
+    d.priority,
+    d.storage_point_closure_id,
+    d.destination_storage_point_id;
