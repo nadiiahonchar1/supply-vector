@@ -56,7 +56,7 @@ disposition_reconciliation AS (
         d.product_id,
 
         d.disposition_type,
-        d.quantity AS expected_quantity,
+        d.quantity::BIGINT AS expected_quantity,
         d.reason AS expected_reason,
         d.accounting_act_number AS expected_accounting_act_number,
         d.created_by AS expected_actor,
@@ -64,7 +64,7 @@ disposition_reconciliation AS (
 
         o.cargo_operation_id,
         o.operation_type,
-        o.quantity AS executed_quantity,
+        o.quantity::BIGINT AS executed_quantity,
         o.reason_code AS executed_reason,
         o.accounting_act_number AS executed_accounting_act_number,
         o.performed_by AS executed_by,
@@ -232,6 +232,9 @@ SELECT
 
     COUNT(r.disposition_id)::BIGINT
         AS disposition_count,
+
+    COUNT(r.cargo_operation_id)::BIGINT
+        AS executed_operation_count,
 
     COUNT(r.disposition_id) FILTER (
         WHERE r.disposition_type = 'loss'
