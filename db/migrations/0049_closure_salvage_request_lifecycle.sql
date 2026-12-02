@@ -244,3 +244,167 @@ ON transfer_requests (
     created_at DESC
 )
 WHERE request_type = 'closure_salvage';
+
+-- =========================================================
+-- 5. KEEP REJECTED REQUESTS TERMINAL DURING RECALCULATION
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION recalculate_transfer_request_status(
+    p_transfer_request_id UUID
+)
+RETURNS TEXT
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_request RECORD;
+
+    v_item_count INTEGER;
+    v_total_received BIGINT;
+    v_total_cancelled BIGINT;
+
+    v_all_items_complete BOOLEAN;
+    v_has_unresolved_cargo BOOLEAN;
+
+    v_new_status TEXT;
+BEGIN
+    SELECT *
+    INTO v_request
+    FROM transfer_requests
+    WHERE id = p_transfer_request_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_FOUND';
+    END IF;
+
+    IF v_request.status IN (
+        'fulfilled',
+        'partially_fulfilled',
+        'cancelled',
+        'rejected'
+    ) THEN
+        RETURN v_request.status;
+    END IF;
+
+    IF v_request.status IN ('draft', 'pending') THEN
+        RETURN v_request.status;
+    END IF;
+
+    SELECT
+        COUNT(*)::INTEGER,
+
+        COALESCE(
+            SUM(balance.received_quantity),
+            0
+        ),
+
+        COALESCE(
+            SUM(balance.cancelled_quantity),
+            0
+        ),
+
+        COALESCE(
+            BOOL_AND(
+                balance.received_quantity
+                + balance.cancelled_quantity
+                = balance.requested_quantity
+            ),
+            FALSE
+        ),
+
+        COALESCE(
+            BOOL_OR(balance.unresolved_quantity > 0),
+            FALSE
+        )
+
+    INTO
+        v_item_count,
+        v_total_received,
+        v_total_cancelled,
+        v_all_items_complete,
+        v_has_unresolved_cargo
+
+    FROM transfer_request_items tri
+
+    CROSS JOIN LATERAL
+        get_transfer_request_item_execution_balance(tri.id)
+        balance
+
+    WHERE tri.transfer_request_id = p_transfer_request_id;
+
+    IF v_item_count = 0 THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_HAS_NO_ITEMS';
+    END IF;
+
+    FOR v_request IN
+        SELECT tri.id
+        FROM transfer_request_items tri
+        WHERE tri.transfer_request_id = p_transfer_request_id
+    LOOP
+        PERFORM validate_transfer_request_item_execution_balance(
+            v_request.id
+        );
+    END LOOP;
+
+    IF v_all_items_complete THEN
+
+        IF v_total_received = 0 THEN
+            v_new_status := 'cancelled';
+
+        ELSIF v_total_cancelled > 0 THEN
+            v_new_status := 'partially_fulfilled';
+
+        ELSE
+            v_new_status := 'fulfilled';
+        END IF;
+
+    ELSIF v_has_unresolved_cargo THEN
+
+        v_new_status := 'in_progress';
+
+    ELSIF v_total_received > 0 THEN
+
+        v_new_status := 'in_progress';
+
+    ELSE
+
+        v_new_status := 'approved';
+
+    END IF;
+
+    IF v_new_status IS DISTINCT FROM (
+        SELECT status
+        FROM transfer_requests
+        WHERE id = p_transfer_request_id
+    ) THEN
+
+        UPDATE transfer_requests
+        SET
+            status = v_new_status,
+
+            completed_at =
+                CASE
+                    WHEN v_new_status IN (
+                        'fulfilled',
+                        'partially_fulfilled'
+                    )
+                    THEN NOW()
+                    ELSE NULL
+                END,
+
+            cancelled_at =
+                CASE
+                    WHEN v_new_status = 'cancelled'
+                    THEN NOW()
+                    ELSE NULL
+                END,
+
+            updated_at = NOW()
+
+        WHERE id = p_transfer_request_id;
+
+    END IF;
+
+    RETURN v_new_status;
+END;
+$$;
