@@ -102,6 +102,28 @@ DECLARE
     v_request RECORD;
     v_shipment_item RECORD;
 BEGIN
+   
+    SELECT
+        si.id,
+        si.product_id,
+        si.transfer_request_source_id,
+        si.shipment_id,
+        s.status AS shipment_status,
+        trs.transfer_request_item_id,
+        trs.transfer_request_id
+    INTO v_shipment_item
+    FROM shipment_items si
+    JOIN shipments s
+        ON s.id = si.shipment_id
+    JOIN transfer_request_sources trs
+        ON trs.id = si.transfer_request_source_id
+    WHERE si.id = NEW.shipment_item_id
+    FOR UPDATE OF si, s;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'SHIPMENT_ITEM_NOT_FOUND';
+    END IF;
+
     SELECT
         tr.id,
         tr.request_type,
@@ -124,27 +146,6 @@ BEGIN
 
     IF v_request.status NOT IN ('approved', 'in_progress') THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_EXECUTABLE';
-    END IF;
-
-    SELECT
-        si.id,
-        si.product_id,
-        si.transfer_request_source_id,
-        si.shipment_id,
-        s.status AS shipment_status,
-        trs.transfer_request_item_id,
-        trs.transfer_request_id
-    INTO v_shipment_item
-    FROM shipment_items si
-    JOIN shipments s
-        ON s.id = si.shipment_id
-    JOIN transfer_request_sources trs
-        ON trs.id = si.transfer_request_source_id
-    WHERE si.id = NEW.shipment_item_id
-    FOR UPDATE OF si, s, trs;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'SHIPMENT_ITEM_NOT_FOUND';
     END IF;
 
     IF v_shipment_item.transfer_request_item_id
@@ -180,12 +181,6 @@ BEGIN
     RETURN NEW;
 END;
 $$;
-
-CREATE TRIGGER trg_validate_closure_salvage_disposition
-BEFORE INSERT
-ON closure_salvage_cargo_dispositions
-FOR EACH ROW
-EXECUTE FUNCTION validate_closure_salvage_disposition();
 
 
 -- =========================================================
