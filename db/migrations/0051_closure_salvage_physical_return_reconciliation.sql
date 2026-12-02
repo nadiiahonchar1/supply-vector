@@ -35,16 +35,12 @@ AS
 WITH expected_returns AS (
     SELECT
         d.shipment_item_id,
-        d.destination_storage_point_id,
+        d.destination_storage_point_id AS storage_point_id,
 
-        SUM(d.quantity)::BIGINT
-            AS expected_quantity,
-
-        COUNT(*)::BIGINT
-            AS disposition_count
+        SUM(d.quantity)::BIGINT AS expected_quantity,
+        COUNT(*)::BIGINT AS disposition_count
 
     FROM closure_salvage_cargo_dispositions d
-
     WHERE d.disposition_type = 'return'
 
     GROUP BY
@@ -57,23 +53,16 @@ recorded_operations AS (
         sco.shipment_item_id,
         sco.storage_point_id,
 
-        SUM(sco.quantity)::BIGINT
-            AS operation_quantity,
-
-        COUNT(*)::BIGINT
-            AS operation_count
+        SUM(sco.quantity)::BIGINT AS operation_quantity,
+        COUNT(*)::BIGINT AS operation_count
 
     FROM shipment_cargo_operations sco
-
     JOIN shipment_items si
         ON si.id = sco.shipment_item_id
-
     JOIN transfer_request_sources trs
         ON trs.id = si.transfer_request_source_id
-
     JOIN transfer_request_items tri
         ON tri.id = trs.transfer_request_item_id
-
     JOIN transfer_requests tr
         ON tr.id = tri.transfer_request_id
 
@@ -111,7 +100,7 @@ recorded_inventory_movements AS (
 reconciliation_keys AS (
     SELECT
         shipment_item_id,
-        destination_storage_point_id AS storage_point_id
+        storage_point_id
     FROM expected_returns
 
     UNION
@@ -120,6 +109,22 @@ reconciliation_keys AS (
         shipment_item_id,
         storage_point_id
     FROM recorded_operations
+
+    UNION
+
+    SELECT
+        rim.shipment_item_id,
+        rim.storage_point_id
+    FROM recorded_inventory_movements rim
+    JOIN shipment_items si
+        ON si.id = rim.shipment_item_id
+    JOIN transfer_request_sources trs
+        ON trs.id = si.transfer_request_source_id
+    JOIN transfer_request_items tri
+        ON tri.id = trs.transfer_request_item_id
+    JOIN transfer_requests tr
+        ON tr.id = tri.transfer_request_id
+    WHERE tr.request_type = 'closure_salvage'
 ),
 
 reconciliation AS (
@@ -155,7 +160,7 @@ reconciliation AS (
 
     LEFT JOIN expected_returns er
         ON er.shipment_item_id = rk.shipment_item_id
-       AND er.destination_storage_point_id = rk.storage_point_id
+       AND er.storage_point_id = rk.storage_point_id
 
     LEFT JOIN recorded_operations ro
         ON ro.shipment_item_id = rk.shipment_item_id
@@ -170,7 +175,6 @@ reconciliation AS (
 SELECT
     r.shipment_item_id,
     r.shipment_id,
-
     s.shipment_number,
 
     r.product_id,
@@ -193,7 +197,13 @@ SELECT
 
     CASE
         WHEN r.expected_quantity = 0
+         AND r.operation_quantity > 0
             THEN 'unexpected_return_operation'
+
+        WHEN r.expected_quantity = 0
+         AND r.operation_quantity = 0
+         AND r.returned_inventory_quantity > 0
+            THEN 'unexpected_inventory_movement'
 
         WHEN r.operation_quantity = 0
             THEN 'missing_cargo_operation'
@@ -211,7 +221,6 @@ SELECT
     END AS reconciliation_status
 
 FROM reconciliation r
-
 JOIN shipments s
     ON s.id = r.shipment_id;
 
@@ -223,40 +232,69 @@ JOIN shipments s
 CREATE OR REPLACE VIEW
     v_closure_salvage_physical_return_summary
 AS
+WITH request_reconciliation AS (
+    SELECT
+        tr.id AS transfer_request_id,
+        tr.request_number,
+        tr.status AS request_status,
+
+        r.shipment_item_id,
+        r.reconciliation_status,
+        r.expected_quantity,
+        r.operation_quantity,
+        r.returned_inventory_quantity
+
+    FROM v_closure_salvage_physical_return_reconciliation r
+
+    JOIN shipment_items si
+        ON si.id = r.shipment_item_id
+
+    JOIN transfer_request_sources trs
+        ON trs.id = si.transfer_request_source_id
+
+    JOIN transfer_request_items tri
+        ON tri.id = trs.transfer_request_item_id
+
+    JOIN transfer_requests tr
+        ON tr.id = tri.transfer_request_id
+
+    WHERE tr.request_type = 'closure_salvage'
+)
+
 SELECT
     tr.id AS transfer_request_id,
     tr.request_number,
     tr.status AS request_status,
 
-    COUNT(*) FILTER (
-        WHERE r.reconciliation_status = 'consistent'
+    COUNT(rr.shipment_item_id) FILTER (
+        WHERE rr.reconciliation_status = 'consistent'
     )::BIGINT AS consistent_return_lines,
 
-    COUNT(*) FILTER (
-        WHERE r.reconciliation_status <> 'consistent'
+    COUNT(rr.shipment_item_id) FILTER (
+        WHERE rr.reconciliation_status <> 'consistent'
     )::BIGINT AS inconsistent_return_lines,
 
     COALESCE(
-        SUM(r.expected_quantity),
+        SUM(rr.expected_quantity),
         0
     )::BIGINT AS expected_return_quantity,
 
     COALESCE(
-        SUM(r.operation_quantity),
+        SUM(rr.operation_quantity),
         0
     )::BIGINT AS recorded_return_quantity,
 
     COALESCE(
-        SUM(r.returned_inventory_quantity),
+        SUM(rr.returned_inventory_quantity),
         0
     )::BIGINT AS inventory_return_quantity,
 
     CASE
-        WHEN COUNT(r.shipment_item_id) = 0
+        WHEN COUNT(rr.shipment_item_id) = 0
             THEN 'no_returns'
 
         WHEN BOOL_AND(
-            r.reconciliation_status = 'consistent'
+            rr.reconciliation_status = 'consistent'
         )
             THEN 'consistent'
 
@@ -265,16 +303,8 @@ SELECT
 
 FROM transfer_requests tr
 
-LEFT JOIN transfer_request_items tri
-    ON tri.transfer_request_id = tr.id
-
-LEFT JOIN closure_salvage_cargo_dispositions d
-    ON d.transfer_request_item_id = tri.id
-   AND d.disposition_type = 'return'
-
-LEFT JOIN v_closure_salvage_physical_return_reconciliation r
-    ON r.shipment_item_id = d.shipment_item_id
-   AND r.storage_point_id = d.destination_storage_point_id
+LEFT JOIN request_reconciliation rr
+    ON rr.transfer_request_id = tr.id
 
 WHERE tr.request_type = 'closure_salvage'
 
