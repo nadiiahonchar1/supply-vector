@@ -73,51 +73,97 @@ FROM transfer_requests tr
 JOIN transfer_request_items tri
     ON tri.transfer_request_id = tr.id
 
-
 LEFT JOIN LATERAL (
     SELECT
         COALESCE(
-            SUM(trs.allocated_quantity)
-                FILTER (WHERE trs.is_active = TRUE),
+            SUM(source_data.allocated_quantity),
             0
         )::BIGINT AS allocated_quantity,
 
         COALESCE(
-            SUM(ir.reserved_quantity),
+            SUM(source_data.reserved_quantity),
             0
         )::BIGINT AS reserved_quantity,
 
         COALESCE(
-            SUM(ir.consumed_quantity),
+            SUM(source_data.consumed_quantity),
             0
         )::BIGINT AS consumed_quantity,
 
         COALESCE(
-            SUM(ir.released_quantity),
+            SUM(source_data.released_quantity),
             0
         )::BIGINT AS released_quantity,
 
         COUNT(*) FILTER (
-            WHERE trs.is_active = TRUE
+            WHERE source_data.is_active
         )::INTEGER AS active_source_count,
 
-        COUNT(DISTINCT si.shipment_id)::INTEGER
-            AS shipment_count
+        COALESCE(
+            shipment_totals.shipment_count,
+            0
+        )::INTEGER AS shipment_count
 
-    FROM transfer_request_sources trs
+    FROM (
+        SELECT
+            trs.id,
+            trs.is_active,
+            trs.allocated_quantity,
 
-    LEFT JOIN inventory_reservations ir
-        ON ir.transfer_request_source_id = trs.id
+            COALESCE(reservation_totals.reserved_quantity, 0)
+                AS reserved_quantity,
 
-    LEFT JOIN shipment_items si
-        ON si.transfer_request_source_id = trs.id
+            COALESCE(reservation_totals.consumed_quantity, 0)
+                AS consumed_quantity,
 
-    LEFT JOIN shipments s
-        ON s.id = si.shipment_id
-       AND s.status <> 'cancelled'
+            COALESCE(reservation_totals.released_quantity, 0)
+                AS released_quantity
 
-    WHERE trs.transfer_request_item_id = tri.id
-      AND trs.closure_block_id IS NOT NULL
+        FROM transfer_request_sources trs
+
+        LEFT JOIN LATERAL (
+            SELECT
+                COALESCE(
+                    SUM(ir.reserved_quantity),
+                    0
+                )::BIGINT AS reserved_quantity,
+
+                COALESCE(
+                    SUM(ir.consumed_quantity),
+                    0
+                )::BIGINT AS consumed_quantity,
+
+                COALESCE(
+                    SUM(ir.released_quantity),
+                    0
+                )::BIGINT AS released_quantity
+
+            FROM inventory_reservations ir
+
+            WHERE ir.transfer_request_source_id = trs.id
+        ) reservation_totals ON TRUE
+
+        WHERE trs.transfer_request_item_id = tri.id
+          AND trs.closure_block_id IS NOT NULL
+    ) source_data
+
+    LEFT JOIN LATERAL (
+        SELECT
+            COUNT(DISTINCT s.id)::INTEGER AS shipment_count
+
+        FROM transfer_request_sources trs
+
+        JOIN shipment_items si
+            ON si.transfer_request_source_id = trs.id
+
+        JOIN shipments s
+            ON s.id = si.shipment_id
+           AND s.status <> 'cancelled'
+
+        WHERE trs.transfer_request_item_id = tri.id
+          AND trs.closure_block_id IS NOT NULL
+    ) shipment_totals ON TRUE
+
 ) source_totals ON TRUE
 
 LEFT JOIN LATERAL (
@@ -229,6 +275,7 @@ LEFT JOIN LATERAL (
     WHERE trs.transfer_request_item_id = tri.id
       AND trs.closure_block_id IS NOT NULL
       AND s.status <> 'cancelled'
+
 ) cargo_totals ON TRUE
 
 WHERE tr.request_type = 'closure_salvage';
@@ -249,32 +296,50 @@ SELECT
 
     COUNT(*)::INTEGER AS item_count,
 
-    SUM(d.allocated_quantity)::BIGINT
-        AS allocated_quantity,
+    COALESCE(
+        SUM(d.allocated_quantity),
+        0
+    )::BIGINT AS allocated_quantity,
 
-    SUM(d.received_quantity)::BIGINT
-        AS received_quantity,
+    COALESCE(
+        SUM(d.received_quantity),
+        0
+    )::BIGINT AS received_quantity,
 
-    SUM(d.returned_quantity)::BIGINT
-        AS returned_quantity,
+    COALESCE(
+        SUM(d.returned_quantity),
+        0
+    )::BIGINT AS returned_quantity,
 
-    SUM(d.lost_quantity)::BIGINT
-        AS lost_quantity,
+    COALESCE(
+        SUM(d.lost_quantity),
+        0
+    )::BIGINT AS lost_quantity,
 
-    SUM(d.written_off_quantity)::BIGINT
-        AS written_off_quantity,
+    COALESCE(
+        SUM(d.written_off_quantity),
+        0
+    )::BIGINT AS written_off_quantity,
 
-    SUM(d.unresolved_quantity)::BIGINT
-        AS unresolved_quantity,
+    COALESCE(
+        SUM(d.unresolved_quantity),
+        0
+    )::BIGINT AS unresolved_quantity,
 
-    SUM(d.remaining_quantity)::BIGINT
-        AS remaining_quantity,
+    COALESCE(
+        SUM(d.remaining_quantity),
+        0
+    )::BIGINT AS remaining_quantity,
 
-    SUM(d.cancelled_quantity)::BIGINT
-        AS cancelled_quantity,
+    COALESCE(
+        SUM(d.cancelled_quantity),
+        0
+    )::BIGINT AS cancelled_quantity,
 
-    SUM(d.shipment_count)::BIGINT
-        AS shipment_count,
+    COALESCE(
+        SUM(d.shipment_count),
+        0
+    )::BIGINT AS shipment_count,
 
     BOOL_AND(
         d.unresolved_quantity = 0
