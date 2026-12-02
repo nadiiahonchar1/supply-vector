@@ -1,5 +1,60 @@
 -- =========================================================
--- 1. RECEIPT IDEMPOTENCY
+-- 1. INVENTORY MOVEMENT INVENTORY REFERENCE
+-- =========================================================
+
+ALTER TABLE inventory_movements
+    ADD COLUMN IF NOT EXISTS inventory_id UUID;
+
+UPDATE inventory_movements im
+SET inventory_id = i.id
+FROM inventory i
+WHERE im.inventory_id IS NULL
+  AND i.storage_point_id = im.storage_point_id
+  AND i.product_id = im.product_id;
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM inventory_movements
+        WHERE inventory_id IS NULL
+    ) THEN
+        RAISE EXCEPTION
+            'INVENTORY_MOVEMENT_INVENTORY_BACKFILL_FAILED';
+    END IF;
+END;
+$$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'fk_inventory_movements_inventory'
+          AND conrelid = 'inventory_movements'::REGCLASS
+    ) THEN
+        ALTER TABLE inventory_movements
+            ADD CONSTRAINT fk_inventory_movements_inventory
+            FOREIGN KEY (inventory_id)
+            REFERENCES inventory(id)
+            ON DELETE RESTRICT;
+    END IF;
+END;
+$$;
+
+ALTER TABLE inventory_movements
+    ALTER COLUMN inventory_id SET NOT NULL;
+
+CREATE INDEX IF NOT EXISTS
+    idx_inventory_movements_inventory_created
+ON inventory_movements (
+    inventory_id,
+    created_at DESC
+);
+
+
+-- =========================================================
+-- 2. RECEIPT IDEMPOTENCY
 -- =========================================================
 
 ALTER TABLE inventory_receipts
@@ -12,7 +67,7 @@ WHERE operation_key IS NOT NULL;
 
 
 -- =========================================================
--- 2. VALIDATE RECEIPT INPUT
+-- 3. VALIDATE RECEIPT INPUT
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION validate_inventory_receipt_item_input(
@@ -25,6 +80,8 @@ DECLARE
     v_item JSONB;
     v_product_id UUID;
     v_quantity NUMERIC;
+    v_supplier_name TEXT;
+    v_comment TEXT;
 BEGIN
     IF p_items IS NULL
        OR jsonb_typeof(p_items) <> 'array'
@@ -61,15 +118,35 @@ BEGIN
             RAISE EXCEPTION 'INVALID_RECEIPT_ITEM';
         END IF;
 
-        IF NULLIF(BTRIM(v_item->>'supplier_name'), '') IS NULL THEN
+        IF v_item ? 'supplier_name'
+           AND jsonb_typeof(v_item->'supplier_name') <> 'string' THEN
+            RAISE EXCEPTION 'INVALID_RECEIPT_SUPPLIER';
+        END IF;
+
+        v_supplier_name := NULLIF(
+            BTRIM(v_item->>'supplier_name'),
+            ''
+        );
+
+        IF v_supplier_name IS NULL THEN
             RAISE EXCEPTION 'RECEIPT_SUPPLIER_REQUIRED';
         END IF;
 
-        IF LENGTH(v_item->>'supplier_name') > 300 THEN
+        IF LENGTH(v_supplier_name) > 300 THEN
             RAISE EXCEPTION 'RECEIPT_SUPPLIER_NAME_TOO_LONG';
         END IF;
 
-        IF LENGTH(COALESCE(v_item->>'comment', '')) > 2000 THEN
+        IF v_item ? 'comment'
+           AND jsonb_typeof(v_item->'comment') NOT IN ('string', 'null') THEN
+            RAISE EXCEPTION 'INVALID_RECEIPT_ITEM_COMMENT';
+        END IF;
+
+        v_comment := NULLIF(
+            BTRIM(v_item->>'comment'),
+            ''
+        );
+
+        IF LENGTH(COALESCE(v_comment, '')) > 2000 THEN
             RAISE EXCEPTION 'RECEIPT_ITEM_COMMENT_TOO_LONG';
         END IF;
     END LOOP;
@@ -87,7 +164,7 @@ $$;
 
 
 -- =========================================================
--- 3. REGISTER INVENTORY RECEIPT
+-- 4. REGISTER INVENTORY RECEIPT
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION register_inventory_receipt(
@@ -106,6 +183,9 @@ DECLARE
     v_existing_receipt RECORD;
     v_receipt_id UUID;
 
+    v_receipt_number TEXT;
+    v_receipt_comment TEXT;
+
     v_item JSONB;
     v_product_id UUID;
     v_quantity INTEGER;
@@ -113,10 +193,10 @@ DECLARE
     v_item_comment TEXT;
 
     v_inventory RECORD;
-    v_receipt_item_id UUID;
-
     v_quantity_before INTEGER;
+
     v_item_operation_key UUID;
+    v_item_operation_hash TEXT;
 
     v_expected_item_count BIGINT;
     v_existing_item_count BIGINT;
@@ -128,14 +208,22 @@ BEGIN
         RAISE EXCEPTION 'INVALID_RECEIPT_ARGUMENTS';
     END IF;
 
-    IF p_receipt_number IS NULL
-       OR BTRIM(p_receipt_number) = ''
-       OR LENGTH(p_receipt_number) > 100 THEN
+    v_receipt_number := NULLIF(
+        BTRIM(p_receipt_number),
+        ''
+    );
+
+    IF v_receipt_number IS NULL
+       OR LENGTH(v_receipt_number) > 100 THEN
         RAISE EXCEPTION 'INVALID_RECEIPT_NUMBER';
     END IF;
 
-    IF p_comment IS NOT NULL
-       AND LENGTH(p_comment) > 2000 THEN
+    v_receipt_comment := NULLIF(
+        BTRIM(p_comment),
+        ''
+    );
+
+    IF LENGTH(COALESCE(v_receipt_comment, '')) > 2000 THEN
         RAISE EXCEPTION 'RECEIPT_COMMENT_TOO_LONG';
     END IF;
 
@@ -164,11 +252,11 @@ BEGIN
         IF v_existing_receipt.storage_point_id
                 IS DISTINCT FROM p_storage_point_id
            OR v_existing_receipt.receipt_number
-                IS DISTINCT FROM p_receipt_number
+                IS DISTINCT FROM v_receipt_number
            OR v_existing_receipt.created_by
                 IS DISTINCT FROM p_created_by
            OR v_existing_receipt.comment
-                IS DISTINCT FROM p_comment THEN
+                IS DISTINCT FROM v_receipt_comment THEN
             RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED';
         END IF;
 
@@ -187,7 +275,7 @@ BEGIN
 
         IF EXISTS (
             SELECT 1
-            FROM jsonb_array_elements(p_items) item
+            FROM jsonb_array_elements(p_items) AS item
             WHERE NOT EXISTS (
                 SELECT 1
                 FROM inventory_receipt_items ri
@@ -222,9 +310,11 @@ BEGIN
         RAISE EXCEPTION 'STORAGE_POINT_CLOSED';
     END IF;
 
-    IF v_storage_point.status = 'unavailable' THEN
-        RAISE EXCEPTION 'STORAGE_POINT_APPROVAL_REQUIRED';
-    END IF;
+    PERFORM assert_storage_point_physical_operation(
+        p_storage_point_id,
+        'inventory_receipt',
+        p_operation_key
+    );
 
     INSERT INTO inventory_receipts (
         storage_point_id,
@@ -235,8 +325,8 @@ BEGIN
     )
     VALUES (
         p_storage_point_id,
-        BTRIM(p_receipt_number),
-        NULLIF(BTRIM(p_comment), ''),
+        v_receipt_number,
+        v_receipt_comment,
         p_created_by,
         p_operation_key
     )
@@ -283,8 +373,15 @@ BEGIN
     LOOP
         v_product_id := (v_item->>'product_id')::UUID;
         v_quantity := (v_item->>'quantity')::INTEGER;
-        v_supplier_name := BTRIM(v_item->>'supplier_name');
-        v_item_comment := NULLIF(BTRIM(v_item->>'comment'), '');
+
+        v_supplier_name := BTRIM(
+            v_item->>'supplier_name'
+        );
+
+        v_item_comment := NULLIF(
+            BTRIM(v_item->>'comment'),
+            ''
+        );
 
         SELECT *
         INTO v_inventory
@@ -316,9 +413,7 @@ BEGIN
             v_supplier_name,
             v_quantity,
             v_item_comment
-        )
-        RETURNING id
-        INTO v_receipt_item_id;
+        );
 
         UPDATE inventory
         SET
@@ -326,51 +421,22 @@ BEGIN
             updated_at = NOW()
         WHERE id = v_inventory.id;
 
+        v_item_operation_hash := MD5(
+            p_operation_key::TEXT
+            || ':inventory_receipt:'
+            || v_product_id::TEXT
+        );
+
         v_item_operation_key := (
-            SUBSTRING(
-                MD5(
-                    p_operation_key::TEXT
-                    || ':receipt:'
-                    || v_product_id::TEXT
-                ),
-                1, 8
-            )
+            SUBSTRING(v_item_operation_hash, 1, 8)
             || '-'
-            || SUBSTRING(
-                MD5(
-                    p_operation_key::TEXT
-                    || ':receipt:'
-                    || v_product_id::TEXT
-                ),
-                9, 4
-            )
+            || SUBSTRING(v_item_operation_hash, 9, 4)
             || '-'
-            || SUBSTRING(
-                MD5(
-                    p_operation_key::TEXT
-                    || ':receipt:'
-                    || v_product_id::TEXT
-                ),
-                13, 4
-            )
+            || SUBSTRING(v_item_operation_hash, 13, 4)
             || '-'
-            || SUBSTRING(
-                MD5(
-                    p_operation_key::TEXT
-                    || ':receipt:'
-                    || v_product_id::TEXT
-                ),
-                17, 4
-            )
+            || SUBSTRING(v_item_operation_hash, 17, 4)
             || '-'
-            || SUBSTRING(
-                MD5(
-                    p_operation_key::TEXT
-                    || ':receipt:'
-                    || v_product_id::TEXT
-                ),
-                21, 12
-            )
+            || SUBSTRING(v_item_operation_hash, 21, 12)
         )::UUID;
 
         INSERT INTO inventory_movements (
@@ -409,13 +475,14 @@ $$;
 
 
 -- =========================================================
--- 4. RECEIPT HISTORY VIEW
+-- 5. RECEIPT HISTORY VIEW
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_inventory_receipt_details AS
 SELECT
     r.id AS receipt_id,
     r.receipt_number,
+
     r.storage_point_id,
     sp.name AS storage_point_name,
 
@@ -426,6 +493,7 @@ SELECT
 
     ri.id AS receipt_item_id,
     ri.product_id,
+
     p.sku,
     p.name AS product_name,
 
@@ -446,7 +514,7 @@ JOIN products p
 
 
 -- =========================================================
--- 5. RECEIPT HISTORY INDEXES
+-- 6. RECEIPT HISTORY INDEXES
 -- =========================================================
 
 CREATE INDEX IF NOT EXISTS
