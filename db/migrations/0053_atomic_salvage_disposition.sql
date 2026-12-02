@@ -7,23 +7,32 @@ CREATE OR REPLACE FUNCTION
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
+DECLARE
+    v_user_id UUID;
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM users u
-        JOIN employees e
-            ON e.user_id = u.id
-        WHERE u.id = NEW.responsible_user_id
-          AND u.is_active = TRUE
-          AND u.deleted_at IS NULL
-          AND e.is_active = TRUE
-    ) THEN
+    SELECT u.id
+    INTO v_user_id
+    FROM users u
+    JOIN employees e
+        ON e.user_id = u.id
+    WHERE u.id = NEW.responsible_user_id
+      AND u.is_active = TRUE
+      AND u.deleted_at IS NULL
+      AND e.is_active = TRUE
+    FOR UPDATE OF u, e;
+
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'ACTIVE_RESPONSIBLE_EMPLOYEE_REQUIRED';
     END IF;
 
     RETURN NEW;
 END;
 $$;
+
+
+DROP TRIGGER IF EXISTS
+    trg_validate_closure_salvage_responsible_user
+ON closure_salvage_cargo_dispositions;
 
 CREATE TRIGGER
     trg_validate_closure_salvage_responsible_user
@@ -170,56 +179,101 @@ WHERE tr.request_type = 'closure_salvage'
 CREATE OR REPLACE VIEW
     v_closure_salvage_disposition_integrity_summary
 AS
+WITH disposition_summary AS (
+    SELECT
+        i.transfer_request_id,
+
+        COUNT(*)::BIGINT AS disposition_count,
+
+        COUNT(*) FILTER (
+            WHERE i.disposition_type = 'return'
+        )::BIGINT AS return_count,
+
+        COUNT(*) FILTER (
+            WHERE i.disposition_type = 'loss'
+        )::BIGINT AS loss_count,
+
+        COUNT(*) FILTER (
+            WHERE i.disposition_type = 'writeoff'
+        )::BIGINT AS writeoff_count,
+
+        COALESCE(
+            SUM(i.expected_quantity),
+            0
+        )::BIGINT AS expected_disposition_quantity,
+
+        COALESCE(
+            SUM(i.executed_quantity),
+            0
+        )::BIGINT AS executed_disposition_quantity,
+
+        COUNT(*) FILTER (
+            WHERE i.integrity_status = 'consistent'
+        )::BIGINT AS consistent_count,
+
+        COUNT(*) FILTER (
+            WHERE i.integrity_status <> 'consistent'
+        )::BIGINT AS inconsistent_count,
+
+        BOOL_AND(
+            i.integrity_status = 'consistent'
+        ) AS all_dispositions_consistent
+
+    FROM v_closure_salvage_disposition_execution_integrity i
+
+    GROUP BY i.transfer_request_id
+),
+
+orphan_summary AS (
+    SELECT
+        o.transfer_request_id,
+
+        COUNT(*)::BIGINT AS orphan_operation_count
+
+    FROM v_closure_salvage_orphan_cargo_operations o
+
+    GROUP BY o.transfer_request_id
+)
+
 SELECT
     tr.id AS transfer_request_id,
     tr.request_number,
     tr.status AS request_status,
 
-    COUNT(i.disposition_id)::BIGINT
+    COALESCE(ds.disposition_count, 0)::BIGINT
         AS disposition_count,
 
-    COUNT(i.disposition_id) FILTER (
-        WHERE i.disposition_type = 'return'
-    )::BIGINT AS return_count,
+    COALESCE(ds.return_count, 0)::BIGINT
+        AS return_count,
 
-    COUNT(i.disposition_id) FILTER (
-        WHERE i.disposition_type = 'loss'
-    )::BIGINT AS loss_count,
+    COALESCE(ds.loss_count, 0)::BIGINT
+        AS loss_count,
 
-    COUNT(i.disposition_id) FILTER (
-        WHERE i.disposition_type = 'writeoff'
-    )::BIGINT AS writeoff_count,
+    COALESCE(ds.writeoff_count, 0)::BIGINT
+        AS writeoff_count,
 
-    COALESCE(
-        SUM(i.expected_quantity),
-        0
-    )::BIGINT AS expected_disposition_quantity,
+    COALESCE(ds.expected_disposition_quantity, 0)::BIGINT
+        AS expected_disposition_quantity,
 
-    COALESCE(
-        SUM(i.executed_quantity),
-        0
-    )::BIGINT AS executed_disposition_quantity,
+    COALESCE(ds.executed_disposition_quantity, 0)::BIGINT
+        AS executed_disposition_quantity,
 
-    COUNT(i.disposition_id) FILTER (
-        WHERE i.integrity_status = 'consistent'
-    )::BIGINT AS consistent_count,
+    COALESCE(ds.consistent_count, 0)::BIGINT
+        AS consistent_count,
 
-    COUNT(i.disposition_id) FILTER (
-        WHERE i.integrity_status <> 'consistent'
-    )::BIGINT AS inconsistent_count,
+    COALESCE(ds.inconsistent_count, 0)::BIGINT
+        AS inconsistent_count,
 
-    COUNT(o.cargo_operation_id)::BIGINT
+    COALESCE(os.orphan_operation_count, 0)::BIGINT
         AS orphan_operation_count,
 
     CASE
-        WHEN COUNT(i.disposition_id) = 0
-         AND COUNT(o.cargo_operation_id) = 0
+        WHEN COALESCE(ds.disposition_count, 0) = 0
+         AND COALESCE(os.orphan_operation_count, 0) = 0
             THEN 'no_dispositions'
 
-        WHEN COUNT(o.cargo_operation_id) = 0
-         AND COUNT(i.disposition_id) FILTER (
-             WHERE i.integrity_status <> 'consistent'
-         ) = 0
+        WHEN COALESCE(os.orphan_operation_count, 0) = 0
+         AND COALESCE(ds.all_dispositions_consistent, TRUE)
             THEN 'consistent'
 
         ELSE 'requires_review'
@@ -227,15 +281,10 @@ SELECT
 
 FROM transfer_requests tr
 
-LEFT JOIN v_closure_salvage_disposition_execution_integrity i
-    ON i.transfer_request_id = tr.id
+LEFT JOIN disposition_summary ds
+    ON ds.transfer_request_id = tr.id
 
-LEFT JOIN v_closure_salvage_orphan_cargo_operations o
-    ON o.transfer_request_id = tr.id
+LEFT JOIN orphan_summary os
+    ON os.transfer_request_id = tr.id
 
-WHERE tr.request_type = 'closure_salvage'
-
-GROUP BY
-    tr.id,
-    tr.request_number,
-    tr.status;
+WHERE tr.request_type = 'closure_salvage';
