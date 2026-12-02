@@ -115,7 +115,7 @@ SELECT
         - COALESCE(operation_totals.returned_quantity, 0)
         - COALESCE(operation_totals.lost_quantity, 0)
         - COALESCE(operation_totals.written_off_quantity, 0)
-    ) AS unresolved_quantity
+    )::BIGINT AS unresolved_quantity
 
 FROM transfer_requests tr
 
@@ -127,10 +127,19 @@ JOIN transfer_request_sources trs
 
 LEFT JOIN LATERAL (
     SELECT
-        COUNT(*) AS shipment_count,
-        COALESCE(SUM(si.planned_quantity), 0)
-            AS planned_quantity
+        COUNT(DISTINCT s.id)::INTEGER AS shipment_count,
+
+        COALESCE(
+            SUM(si.planned_quantity),
+            0
+        )::BIGINT AS planned_quantity
+
     FROM shipment_items si
+
+    JOIN shipments s
+        ON s.id = si.shipment_id
+       AND s.status <> 'cancelled'
+
     WHERE si.transfer_request_source_id = trs.id
 ) shipment_totals ON TRUE
 
@@ -141,51 +150,55 @@ LEFT JOIN LATERAL (
                 WHERE sco.operation_type = 'load'
             ),
             0
-        ) AS loaded_quantity,
+        )::BIGINT AS loaded_quantity,
 
         COALESCE(
             SUM(sco.quantity) FILTER (
                 WHERE sco.operation_type = 'unload_before_departure'
             ),
             0
-        ) AS unloaded_before_departure_quantity,
+        )::BIGINT AS unloaded_before_departure_quantity,
 
         COALESCE(
             SUM(sco.quantity) FILTER (
                 WHERE sco.operation_type = 'receive'
             ),
             0
-        ) AS received_quantity,
+        )::BIGINT AS received_quantity,
 
         COALESCE(
             SUM(sco.quantity) FILTER (
                 WHERE sco.operation_type = 'return'
             ),
             0
-        ) AS returned_quantity,
+        )::BIGINT AS returned_quantity,
 
         COALESCE(
             SUM(sco.quantity) FILTER (
                 WHERE sco.operation_type = 'loss'
             ),
             0
-        ) AS lost_quantity,
+        )::BIGINT AS lost_quantity,
 
         COALESCE(
             SUM(sco.quantity) FILTER (
                 WHERE sco.operation_type = 'writeoff'
             ),
             0
-        ) AS written_off_quantity,
+        )::BIGINT AS written_off_quantity,
 
         COALESCE(
             SUM(sco.quantity) FILTER (
                 WHERE sco.operation_type = 'responsibility_transfer'
             ),
             0
-        ) AS responsibility_transferred_quantity
+        )::BIGINT AS responsibility_transferred_quantity
 
     FROM shipment_items si
+
+    JOIN shipments s
+        ON s.id = si.shipment_id
+       AND s.status <> 'cancelled'
 
     JOIN shipment_cargo_operations sco
         ON sco.shipment_item_id = si.id
