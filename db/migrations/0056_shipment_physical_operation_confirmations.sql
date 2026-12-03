@@ -9,13 +9,9 @@ AS $$
 DECLARE
     v_shipment RECORD;
     v_storage_point_id UUID;
+    v_point_role TEXT;
     v_operation_type TEXT;
-    v_storage_point_status TEXT;
 BEGIN
-    IF TG_OP <> 'INSERT' THEN
-        RAISE EXCEPTION 'CARGO_OPERATIONS_ARE_IMMUTABLE';
-    END IF;
-
     IF NEW.operation_type NOT IN (
         'load',
         'unload_before_departure',
@@ -48,23 +44,26 @@ BEGIN
 
     CASE NEW.operation_type
         WHEN 'load' THEN
+            v_point_role := 'source';
+            v_operation_type := 'shipment_load';
             v_storage_point_id :=
                 v_shipment.source_storage_point_id;
-            v_operation_type := 'shipment_load';
 
         WHEN 'unload_before_departure' THEN
+            v_point_role := 'source';
+            v_operation_type := 'shipment_unload';
             v_storage_point_id :=
                 v_shipment.source_storage_point_id;
-            v_operation_type := 'shipment_unload';
 
         WHEN 'receive' THEN
+            v_point_role := 'destination';
+            v_operation_type := 'shipment_receive';
             v_storage_point_id :=
                 v_shipment.destination_storage_point_id;
-            v_operation_type := 'shipment_receive';
 
         WHEN 'return' THEN
-            v_storage_point_id := NEW.storage_point_id;
             v_operation_type := 'shipment_return';
+            v_storage_point_id := NEW.storage_point_id;
 
         ELSE
             RETURN NEW;
@@ -74,29 +73,31 @@ BEGIN
         RAISE EXCEPTION 'SHIPMENT_STORAGE_POINT_REQUIRED';
     END IF;
 
-    SELECT status
-    INTO v_storage_point_status
-    FROM storage_points
-    WHERE id = v_storage_point_id;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'STORAGE_POINT_NOT_FOUND';
-    END IF;
-
-    IF v_storage_point_status = 'closed'
-       AND v_operation_type IN (
-           'shipment_load',
-           'shipment_unload'
-       )
-       AND v_shipment.request_type = 'closure_salvage' THEN
+    IF v_shipment.request_type = 'closure_salvage'
+       AND v_point_role = 'source'
+       AND EXISTS (
+           SELECT 1
+           FROM storage_points sp
+           WHERE sp.id = v_storage_point_id
+             AND sp.status = 'closed'
+       ) THEN
         RETURN NEW;
     END IF;
 
-    PERFORM assert_storage_point_physical_operation(
-        v_storage_point_id,
-        v_operation_type,
-        NEW.operation_key
-    );
+    IF v_point_role IS NOT NULL THEN
+        PERFORM assert_shipment_storage_point_operation(
+            v_shipment.id,
+            v_point_role,
+            v_operation_type,
+            NEW.operation_key
+        );
+    ELSE
+        PERFORM assert_storage_point_physical_operation(
+            v_storage_point_id,
+            v_operation_type,
+            NEW.operation_key
+        );
+    END IF;
 
     RETURN NEW;
 END;
@@ -132,23 +133,23 @@ ON storage_point_operation_confirmations (
 
 
 -- =========================================================
--- 4. VERIFY REQUIRED GUARD FUNCTION
+-- 4. VERIFY REQUIRED GUARD FUNCTIONS
 -- =========================================================
 
 DO $$
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_proc p
-        JOIN pg_namespace n
-            ON n.oid = p.pronamespace
-        WHERE p.proname =
-            'assert_storage_point_physical_operation'
-          AND pg_get_function_identity_arguments(p.oid) =
-            'p_storage_point_id uuid, p_operation_type text, p_operation_key uuid'
-    ) THEN
+    IF to_regprocedure(
+        'assert_storage_point_physical_operation(uuid,text,uuid)'
+    ) IS NULL THEN
         RAISE EXCEPTION
             'PHYSICAL_OPERATION_GUARD_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
+        'assert_shipment_storage_point_operation(uuid,text,text,uuid)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'SHIPMENT_STORAGE_POINT_GUARD_FUNCTION_NOT_FOUND';
     END IF;
 END;
 $$;
