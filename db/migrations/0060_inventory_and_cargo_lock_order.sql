@@ -150,7 +150,6 @@ BEGIN
         RAISE EXCEPTION 'SHIPMENT_RESERVATION_SOURCE_MISMATCH';
     END IF;
 
-    
     IF v_shipment.shipment_status <> 'pending' THEN
         RAISE EXCEPTION 'SHIPMENT_NOT_READY_FOR_LOADING';
     END IF;
@@ -191,6 +190,11 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_RECORD_NOT_FOUND';
     END IF;
 
+    IF v_shipment.product_id <> v_inventory.product_id
+       OR v_source.product_id <> v_inventory.product_id THEN
+        RAISE EXCEPTION 'SHIPMENT_PRODUCT_MISMATCH';
+    END IF;
+
     IF v_inventory.storage_point_id
        <> v_source.source_storage_point_id THEN
         RAISE EXCEPTION 'SHIPMENT_SOURCE_MISMATCH';
@@ -200,7 +204,7 @@ BEGIN
        <> v_inventory.storage_point_id THEN
         RAISE EXCEPTION 'SHIPMENT_SOURCE_MISMATCH';
     END IF;
-   
+
     SELECT *
     INTO v_reservation
     FROM inventory_reservations
@@ -641,7 +645,6 @@ DECLARE
     v_quantity_before INTEGER;
     v_block_id UUID;
 BEGIN
- 
     IF p_quantity IS NULL OR p_quantity <= 0 THEN
         RAISE EXCEPTION 'INVALID_QUANTITY';
     END IF;
@@ -1008,7 +1011,7 @@ DECLARE
 
     v_source_id UUID;
 BEGIN
- 
+
     SELECT si.transfer_request_source_id
     INTO v_source_id
     FROM shipment_items si
