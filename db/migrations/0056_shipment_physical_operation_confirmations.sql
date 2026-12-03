@@ -73,7 +73,8 @@ BEGIN
         RAISE EXCEPTION 'SHIPMENT_STORAGE_POINT_REQUIRED';
     END IF;
 
-    IF v_shipment.request_type = 'closure_salvage'
+    IF NEW.operation_type = 'load'
+       AND v_shipment.request_type = 'closure_salvage'
        AND v_point_role = 'source'
        AND EXISTS (
            SELECT 1
