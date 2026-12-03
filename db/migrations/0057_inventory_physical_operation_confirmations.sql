@@ -49,6 +49,8 @@ CREATE OR REPLACE FUNCTION block_inventory(
 )
 RETURNS UUID
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     v_storage_point_id UUID;
@@ -58,13 +60,17 @@ BEGIN
         RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
     END IF;
 
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended(p_operation_key::TEXT, 0)
+    );
+
     SELECT id
     INTO v_existing_id
-    FROM inventory_blocks
+    FROM public.inventory_blocks
     WHERE operation_key = p_operation_key;
 
     IF FOUND THEN
-        RETURN block_inventory_unchecked(
+        RETURN public.block_inventory_unchecked(
             p_inventory_id,
             p_quantity,
             p_reason,
@@ -77,20 +83,20 @@ BEGIN
 
     SELECT storage_point_id
     INTO v_storage_point_id
-    FROM inventory
+    FROM public.inventory
     WHERE id = p_inventory_id;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'INVENTORY_RECORD_NOT_FOUND';
     END IF;
 
-    PERFORM assert_storage_point_physical_operation(
+    PERFORM public.assert_storage_point_physical_operation(
         v_storage_point_id,
         'inventory_block',
         p_operation_key
     );
 
-    RETURN block_inventory_unchecked(
+    RETURN public.block_inventory_unchecked(
         p_inventory_id,
         p_quantity,
         p_reason,
@@ -116,8 +122,11 @@ CREATE OR REPLACE FUNCTION unblock_inventory(
 )
 RETURNS UUID
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
+    v_inventory_id UUID;
     v_storage_point_id UUID;
     v_existing_id UUID;
 BEGIN
@@ -125,13 +134,17 @@ BEGIN
         RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
     END IF;
 
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended(p_operation_key::TEXT, 0)
+    );
+
     SELECT id
     INTO v_existing_id
-    FROM inventory_block_movements
+    FROM public.inventory_block_movements
     WHERE operation_key = p_operation_key;
 
     IF FOUND THEN
-        RETURN unblock_inventory_unchecked(
+        RETURN public.unblock_inventory_unchecked(
             p_block_id,
             p_quantity,
             p_reason,
@@ -140,10 +153,14 @@ BEGIN
         );
     END IF;
 
-    SELECT i.storage_point_id
-    INTO v_storage_point_id
-    FROM inventory_blocks b
-    JOIN inventory i
+    SELECT
+        i.id,
+        i.storage_point_id
+    INTO
+        v_inventory_id,
+        v_storage_point_id
+    FROM public.inventory_blocks b
+    JOIN public.inventory i
         ON i.id = b.inventory_id
     WHERE b.id = p_block_id;
 
@@ -151,13 +168,13 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_BLOCK_NOT_FOUND';
     END IF;
 
-    PERFORM assert_storage_point_physical_operation(
+    PERFORM public.assert_storage_point_physical_operation(
         v_storage_point_id,
         'inventory_unblock',
         p_operation_key
     );
 
-    RETURN unblock_inventory_unchecked(
+    RETURN public.unblock_inventory_unchecked(
         p_block_id,
         p_quantity,
         p_reason,
@@ -183,6 +200,8 @@ CREATE OR REPLACE FUNCTION adjust_inventory(
 )
 RETURNS UUID
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, public
 AS $$
 DECLARE
     v_storage_point_id UUID;
@@ -192,13 +211,17 @@ BEGIN
         RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
     END IF;
 
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended(p_operation_key::TEXT, 0)
+    );
+
     SELECT id
     INTO v_existing_id
-    FROM inventory_movements
+    FROM public.inventory_movements
     WHERE operation_key = p_operation_key;
 
     IF FOUND THEN
-        RETURN adjust_inventory_unchecked(
+        RETURN public.adjust_inventory_unchecked(
             p_inventory_id,
             p_actual_quantity,
             p_reason,
@@ -211,20 +234,20 @@ BEGIN
 
     SELECT storage_point_id
     INTO v_storage_point_id
-    FROM inventory
+    FROM public.inventory
     WHERE id = p_inventory_id;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'INVENTORY_RECORD_NOT_FOUND';
     END IF;
 
-    PERFORM assert_storage_point_physical_operation(
+    PERFORM public.assert_storage_point_physical_operation(
         v_storage_point_id,
         'inventory_adjustment',
         p_operation_key
     );
 
-    RETURN adjust_inventory_unchecked(
+    RETURN public.adjust_inventory_unchecked(
         p_inventory_id,
         p_actual_quantity,
         p_reason,
@@ -241,7 +264,7 @@ $$;
 -- 5. RESTRICT DIRECT EXECUTION OF INTERNAL IMPLEMENTATIONS
 -- =========================================================
 
-REVOKE ALL ON FUNCTION block_inventory_unchecked(
+REVOKE ALL ON FUNCTION public.block_inventory_unchecked(
     UUID,
     INTEGER,
     TEXT,
@@ -251,7 +274,7 @@ REVOKE ALL ON FUNCTION block_inventory_unchecked(
     TEXT
 ) FROM PUBLIC;
 
-REVOKE ALL ON FUNCTION unblock_inventory_unchecked(
+REVOKE ALL ON FUNCTION public.unblock_inventory_unchecked(
     UUID,
     INTEGER,
     TEXT,
@@ -259,7 +282,7 @@ REVOKE ALL ON FUNCTION unblock_inventory_unchecked(
     UUID
 ) FROM PUBLIC;
 
-REVOKE ALL ON FUNCTION adjust_inventory_unchecked(
+REVOKE ALL ON FUNCTION public.adjust_inventory_unchecked(
     UUID,
     INTEGER,
     TEXT,
@@ -277,28 +300,28 @@ REVOKE ALL ON FUNCTION adjust_inventory_unchecked(
 DO $$
 BEGIN
     IF to_regprocedure(
-        'assert_storage_point_physical_operation(uuid,text,uuid)'
+        'public.assert_storage_point_physical_operation(uuid,text,uuid)'
     ) IS NULL THEN
         RAISE EXCEPTION
             'PHYSICAL_OPERATION_GUARD_FUNCTION_NOT_FOUND';
     END IF;
 
     IF to_regprocedure(
-        'block_inventory_unchecked(uuid,integer,text,uuid,uuid,jsonb,text)'
+        'public.block_inventory_unchecked(uuid,integer,text,uuid,uuid,jsonb,text)'
     ) IS NULL THEN
         RAISE EXCEPTION
             'INTERNAL_BLOCK_FUNCTION_NOT_FOUND';
     END IF;
 
     IF to_regprocedure(
-        'unblock_inventory_unchecked(uuid,integer,text,uuid,uuid)'
+        'public.unblock_inventory_unchecked(uuid,integer,text,uuid,uuid)'
     ) IS NULL THEN
         RAISE EXCEPTION
             'INTERNAL_UNBLOCK_FUNCTION_NOT_FOUND';
     END IF;
 
     IF to_regprocedure(
-        'adjust_inventory_unchecked(uuid,integer,text,uuid,uuid,jsonb,text)'
+        'public.adjust_inventory_unchecked(uuid,integer,text,uuid,uuid,jsonb,text)'
     ) IS NULL THEN
         RAISE EXCEPTION
             'INTERNAL_ADJUSTMENT_FUNCTION_NOT_FOUND';
