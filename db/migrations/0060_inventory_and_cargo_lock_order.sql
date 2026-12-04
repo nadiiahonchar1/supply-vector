@@ -304,6 +304,8 @@ BEGIN
 
     INSERT INTO inventory_movements (
         inventory_id,
+        storage_point_id,
+        product_id,
         movement_type,
         quantity,
         quantity_before,
@@ -315,6 +317,8 @@ BEGIN
     )
     VALUES (
         v_inventory.id,
+        v_inventory.storage_point_id,
+        v_inventory.product_id,
         'shipment_load',
         p_quantity,
         v_quantity_before,
@@ -550,6 +554,8 @@ BEGIN
 
     INSERT INTO inventory_movements (
         inventory_id,
+        storage_point_id,
+        product_id,
         movement_type,
         quantity,
         quantity_before,
@@ -561,6 +567,8 @@ BEGIN
     )
     VALUES (
         v_inventory.id,
+        v_inventory.storage_point_id,
+        v_inventory.product_id,
         'shipment_receive',
         p_quantity,
         v_quantity_before,
@@ -869,6 +877,7 @@ BEGIN
         WHERE id = v_inventory.id;
 
         INSERT INTO inventory_movements (
+            inventory_id,
             storage_point_id,
             product_id,
             movement_type,
@@ -881,8 +890,9 @@ BEGIN
             created_by
         )
         VALUES (
-            p_return_storage_point_id,
-            v_item.product_id,
+            v_inventory.id,
+            v_inventory.storage_point_id,
+            v_inventory.product_id,
             'shipment_return',
             p_quantity,
             v_quantity_before,
