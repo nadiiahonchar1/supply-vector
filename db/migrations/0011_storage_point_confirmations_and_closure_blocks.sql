@@ -1,15 +1,4 @@
 -- =========================================================
--- 0011_storage_point_confirmations_and_closure_blocks.sql
--- =========================================================
--- Unavailable points require confirmation from one active,
--- currently assigned responsible employee per physical operation.
---
--- Closed points receive a closure inventory snapshot. Partial
--- releases require an inspection and an immutable movement record.
--- =========================================================
-
-
--- =========================================================
 -- 1. PHYSICAL OPERATION CONFIRMATIONS
 -- =========================================================
 

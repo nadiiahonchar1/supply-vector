@@ -1,13 +1,4 @@
 -- =========================================================
--- 0014_closed_point_salvage_shipments.sql
--- =========================================================
--- Validates shipment source consistency, protects shipment
--- routing fields and creates shipments from approved requests.
--- Supports standard and closure-salvage requests.
--- =========================================================
-
-
--- =========================================================
 -- 1. VALIDATE SHIPMENT ITEM SOURCE
 -- =========================================================
 

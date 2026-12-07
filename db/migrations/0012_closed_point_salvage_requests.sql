@@ -1,13 +1,4 @@
 -- =========================================================
--- 0012_closed_point_salvage_requests.sql
--- =========================================================
--- Adds closure salvage transfer requests.
--- A salvage request can allocate only inspected suitable stock
--- from the closure snapshot associated with that request.
--- =========================================================
-
-
--- =========================================================
 -- 1. TRANSFER REQUEST TYPE
 -- =========================================================
 

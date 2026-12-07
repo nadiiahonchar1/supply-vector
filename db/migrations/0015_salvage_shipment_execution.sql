@@ -1,14 +1,3 @@
--- =========================================================
--- 0015_salvage_shipment_execution.sql
--- =========================================================
--- Verifies shipment execution constraints established by
--- 0004_shipments.sql.
---
--- The base migration already creates the required constraints.
--- This migration intentionally avoids duplicate constraints
--- and redundant indexes.
--- =========================================================
-
 DO $$
 DECLARE
     v_definition TEXT;

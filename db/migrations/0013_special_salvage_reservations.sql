@@ -1,12 +1,4 @@
 -- =========================================================
--- 0013_special_salvage_reservations.sql
--- =========================================================
--- Validates reservation/source consistency for standard and
--- closure-salvage transfer requests.
--- =========================================================
-
-
--- =========================================================
 -- 1. VALIDATE RESERVATION SOURCE CONSISTENCY
 -- =========================================================
 
