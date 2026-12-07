@@ -24,17 +24,11 @@ AS $$
         si.planned_quantity::BIGINT,
 
         COALESCE(cargo.loaded_quantity, 0)::BIGINT,
-
         COALESCE(cargo.unloaded_quantity, 0)::BIGINT,
-
         COALESCE(cargo.received_quantity, 0)::BIGINT,
-
         COALESCE(cargo.returned_quantity, 0)::BIGINT,
-
         COALESCE(cargo.lost_quantity, 0)::BIGINT,
-
         COALESCE(cargo.written_off_quantity, 0)::BIGINT,
-
         COALESCE(cargo.transferred_quantity, 0)::BIGINT,
 
         (
@@ -136,9 +130,26 @@ BEGIN
         RAISE EXCEPTION 'SHIPMENT_ITEM_NOT_FOUND';
     END IF;
 
+    IF v_balance.planned_quantity <= 0 THEN
+        RAISE EXCEPTION 'INVALID_PLANNED_QUANTITY';
+    END IF;
+
+    IF v_balance.loaded_quantity < 0
+       OR v_balance.unloaded_before_departure_quantity < 0
+       OR v_balance.received_quantity < 0
+       OR v_balance.returned_quantity < 0
+       OR v_balance.lost_quantity < 0
+       OR v_balance.written_off_quantity < 0
+       OR v_balance.transferred_quantity < 0 THEN
+        RAISE EXCEPTION 'NEGATIVE_CARGO_OPERATION_BALANCE';
+    END IF;
+
+    -- Re-loading cargo that was unloaded before departure
+    -- is allowed, but cumulative loading cannot exceed
+    -- the original plan plus the quantity previously unloaded.
     IF v_balance.loaded_quantity
        > v_balance.planned_quantity
-          + v_balance.unloaded_before_departure_quantity THEN
+         + v_balance.unloaded_before_departure_quantity THEN
         RAISE EXCEPTION 'LOADED_QUANTITY_EXCEEDS_PLAN';
     END IF;
 
@@ -184,6 +195,14 @@ DECLARE
     v_item RECORD;
     v_balance RECORD;
 BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM shipments
+        WHERE id = p_shipment_id
+    ) THEN
+        RAISE EXCEPTION 'SHIPMENT_NOT_FOUND';
+    END IF;
+
     FOR v_item IN
         SELECT id
         FROM shipment_items
@@ -200,7 +219,7 @@ BEGIN
             v_item.id
         );
 
-        IF v_balance.unresolved_quantity > 0 THEN
+        IF v_balance.unresolved_quantity <> 0 THEN
             RAISE EXCEPTION 'SHIPMENT_HAS_UNRESOLVED_CARGO';
         END IF;
     END LOOP;
@@ -219,10 +238,24 @@ AS $$
 DECLARE
     v_item RECORD;
     v_balance RECORD;
-
-    v_net_loaded BIGINT;
-    v_unresolved BIGINT;
 BEGIN
+    IF TG_OP <> 'INSERT' THEN
+        RAISE EXCEPTION 'CARGO_OPERATIONS_ARE_IMMUTABLE';
+    END IF;
+
+    IF NEW.shipment_item_id IS NULL
+       OR NEW.quantity IS NULL
+       OR NEW.quantity <= 0 THEN
+        RAISE EXCEPTION 'INVALID_CARGO_OPERATION';
+    END IF;
+
+    -- The earlier request-lock trigger from migration 0027
+    -- acquires request, request item, source, trip and shipment
+    -- locks in the canonical order.
+    --
+    -- This trigger only locks the shipment and its item,
+    -- which are already protected by that earlier trigger.
+
     SELECT
         si.id,
         si.planned_quantity,
@@ -233,7 +266,7 @@ BEGIN
     JOIN shipments s
         ON s.id = si.shipment_id
     WHERE si.id = NEW.shipment_item_id
-    FOR UPDATE OF si, s;
+    FOR UPDATE OF s, si;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'SHIPMENT_ITEM_NOT_FOUND';
@@ -244,12 +277,6 @@ BEGIN
     FROM get_shipment_item_cargo_balance(
         NEW.shipment_item_id
     );
-
-    v_net_loaded :=
-        v_balance.loaded_quantity
-        - v_balance.unloaded_before_departure_quantity;
-
-    v_unresolved := v_balance.unresolved_quantity;
 
     CASE NEW.operation_type
 
@@ -269,7 +296,7 @@ BEGIN
                 RAISE EXCEPTION 'SHIPMENT_ALREADY_DEPARTED';
             END IF;
 
-            IF v_unresolved < NEW.quantity THEN
+            IF v_balance.unresolved_quantity < NEW.quantity THEN
                 RAISE EXCEPTION 'UNLOAD_EXCEEDS_UNRESOLVED_CARGO';
             END IF;
 
@@ -279,7 +306,7 @@ BEGIN
                 RAISE EXCEPTION 'SHIPMENT_NOT_IN_TRANSIT';
             END IF;
 
-            IF v_unresolved < NEW.quantity THEN
+            IF v_balance.unresolved_quantity < NEW.quantity THEN
                 RAISE EXCEPTION 'RECEIPT_EXCEEDS_UNRESOLVED_CARGO';
             END IF;
 
@@ -289,7 +316,7 @@ BEGIN
                 RAISE EXCEPTION 'SHIPMENT_NOT_IN_TRANSIT';
             END IF;
 
-            IF v_unresolved < NEW.quantity THEN
+            IF v_balance.unresolved_quantity < NEW.quantity THEN
                 RAISE EXCEPTION 'RESOLUTION_EXCEEDS_UNRESOLVED_CARGO';
             END IF;
 
@@ -299,7 +326,9 @@ BEGIN
                 RAISE EXCEPTION 'SHIPMENT_NOT_IN_TRANSIT';
             END IF;
 
-            IF v_unresolved < NEW.quantity THEN
+            -- A responsibility transfer does not resolve
+            -- or physically remove cargo from the vehicle.
+            IF v_balance.unresolved_quantity < NEW.quantity THEN
                 RAISE EXCEPTION 'TRANSFER_EXCEEDS_UNRESOLVED_CARGO';
             END IF;
 
@@ -314,6 +343,9 @@ END;
 $$;
 
 
+DROP TRIGGER IF EXISTS trg_validate_shipment_cargo_operation_balance
+ON shipment_cargo_operations;
+
 CREATE TRIGGER trg_validate_shipment_cargo_operation_balance
 BEFORE INSERT
 ON shipment_cargo_operations
@@ -322,7 +354,7 @@ EXECUTE FUNCTION validate_shipment_cargo_operation_balance();
 
 
 -- =========================================================
--- 5. TRIP COMPLETION CARGO GUARD
+-- 5. TRIP COMPLETION AND CANCELLATION CARGO GUARD
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION validate_trip_cargo_before_completion()
@@ -332,8 +364,13 @@ AS $$
 DECLARE
     v_shipment RECORD;
 BEGIN
-    IF NEW.status = 'delivered'
+    IF NEW.status IN ('delivered', 'cancelled')
        AND OLD.status IS DISTINCT FROM NEW.status THEN
+
+        -- The trip row is already locked by the UPDATE.
+        -- Cargo-operation workflows lock the trip before
+        -- shipment rows, so new cargo operations cannot
+        -- race with this transition.
 
         FOR v_shipment IN
             SELECT id
