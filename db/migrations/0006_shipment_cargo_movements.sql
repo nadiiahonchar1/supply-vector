@@ -81,6 +81,12 @@ CREATE TABLE shipment_cargo_operations (
         CHECK (
             reason_code IS NULL
             OR BTRIM(reason_code) <> ''
+        ),
+
+    CONSTRAINT chk_shipment_cargo_operation_comment
+        CHECK (
+            comment IS NULL
+            OR LENGTH(comment) <= 2000
         )
 );
 
@@ -112,30 +118,30 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    item_shipment_id UUID;
-    shipment_trip_id UUID;
+    v_shipment_id UUID;
+    v_trip_id UUID;
 BEGIN
     IF NEW.operation_type <> 'responsibility_transfer' THEN
         RETURN NEW;
     END IF;
 
     SELECT si.shipment_id
-    INTO item_shipment_id
+    INTO v_shipment_id
     FROM shipment_items si
     WHERE si.id = NEW.shipment_item_id
     FOR KEY SHARE;
 
-    IF item_shipment_id IS NULL THEN
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'SHIPMENT_ITEM_NOT_FOUND';
     END IF;
 
     SELECT s.trip_id
-    INTO shipment_trip_id
+    INTO v_trip_id
     FROM shipments s
-    WHERE s.id = item_shipment_id
+    WHERE s.id = v_shipment_id
     FOR KEY SHARE;
 
-    IF shipment_trip_id IS NULL THEN
+    IF NOT FOUND OR v_trip_id IS NULL THEN
         RAISE EXCEPTION 'SHIPMENT_NOT_ASSIGNED_TO_TRIP';
     END IF;
 
@@ -163,9 +169,15 @@ CREATE TABLE shipment_incidents (
         REFERENCES shipments(id) ON DELETE RESTRICT,
 
     description TEXT NOT NULL
-        CHECK (BTRIM(description) <> ''),
+        CHECK (
+            LENGTH(BTRIM(description)) BETWEEN 1 AND 2000
+        ),
 
-    comment TEXT,
+    comment TEXT
+        CHECK (
+            comment IS NULL
+            OR LENGTH(comment) <= 2000
+        ),
 
     reported_by UUID NOT NULL
         REFERENCES users(id) ON DELETE RESTRICT,
@@ -181,6 +193,12 @@ CREATE INDEX idx_shipment_incidents_shipment
         reported_at DESC
     );
 
+CREATE INDEX idx_shipment_incidents_reporter
+    ON shipment_incidents(
+        reported_by,
+        reported_at DESC
+    );
+
 
 -- =========================================================
 -- 4. IMMUTABLE CARGO HISTORY
@@ -191,6 +209,7 @@ BEFORE UPDATE OR DELETE
 ON shipment_cargo_operations
 FOR EACH ROW
 EXECUTE FUNCTION prevent_history_mutation();
+
 
 CREATE TRIGGER trg_shipment_incidents_immutable
 BEFORE UPDATE OR DELETE
