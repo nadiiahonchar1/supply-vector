@@ -40,17 +40,81 @@ ON transfer_request_priority_history(
 
 
 -- =========================================================
--- 3. EXTEND URGENT PRIORITY APPROVAL HISTORY
+-- 3. URGENT APPROVAL ROUNDS
 -- =========================================================
 
+ALTER TABLE transfer_requests
+    ADD COLUMN IF NOT EXISTS urgent_approval_round INTEGER
+    NOT NULL DEFAULT 0;
+
+
+ALTER TABLE transfer_requests
+    ADD CONSTRAINT chk_transfer_request_urgent_approval_round
+    CHECK (urgent_approval_round >= 0);
+
+
+-- Existing urgent requests belong to their first approval round.
+UPDATE transfer_requests
+SET urgent_approval_round = 1
+WHERE priority = 'urgent'
+  AND urgent_approval_round = 0;
+
+
 ALTER TABLE transfer_request_urgent_approvals
-    ADD COLUMN IF NOT EXISTS operation_key UUID;
+    ADD COLUMN IF NOT EXISTS operation_key UUID,
+    ADD COLUMN IF NOT EXISTS approval_round INTEGER;
+
+
+-- Preserve existing approval records by associating them
+-- with the current urgent approval round.
+UPDATE transfer_request_urgent_approvals a
+SET approval_round = r.urgent_approval_round
+FROM transfer_requests r
+WHERE r.id = a.transfer_request_id
+  AND a.approval_round IS NULL;
+
+
+UPDATE transfer_request_urgent_approvals
+SET approval_round = 1
+WHERE approval_round IS NULL;
+
+
+ALTER TABLE transfer_request_urgent_approvals
+    ALTER COLUMN approval_round SET NOT NULL;
+
+
+ALTER TABLE transfer_request_urgent_approvals
+    ADD CONSTRAINT chk_urgent_approval_round
+    CHECK (approval_round > 0);
+
+
+-- The original index allowed one decision per user for
+-- the entire lifetime of a request. A new round must allow
+-- the same user to participate again.
+DROP INDEX IF EXISTS uq_transfer_request_urgent_approval_user;
+
+
+CREATE UNIQUE INDEX uq_transfer_request_urgent_approval_user_round
+ON transfer_request_urgent_approvals(
+    transfer_request_id,
+    approval_round,
+    decided_by
+);
 
 
 CREATE UNIQUE INDEX IF NOT EXISTS
     idx_transfer_request_urgent_approvals_operation_key
 ON transfer_request_urgent_approvals(operation_key)
 WHERE operation_key IS NOT NULL;
+
+
+CREATE INDEX IF NOT EXISTS
+    idx_transfer_request_urgent_approvals_round
+ON transfer_request_urgent_approvals(
+    transfer_request_id,
+    approval_round,
+    decided_at
+);
 
 
 -- =========================================================
@@ -98,9 +162,12 @@ AS $$
 DECLARE
     v_request RECORD;
     v_existing RECORD;
+
     v_history_id UUID;
     v_reason TEXT;
+
     v_urgent_status TEXT;
+    v_urgent_round INTEGER;
 BEGIN
     IF p_transfer_request_id IS NULL
        OR p_user_id IS NULL
@@ -165,6 +232,7 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_PRIORITY_CHANGE_FORBIDDEN';
     END IF;
 
+    -- Lock the request before changing its priority.
     SELECT *
     INTO v_request
     FROM transfer_requests
@@ -189,11 +257,20 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_PRIORITY_UNCHANGED';
     END IF;
 
-    v_urgent_status :=
-        CASE
-            WHEN p_new_priority = 'urgent' THEN 'pending'
-            ELSE 'not_required'
-        END;
+    v_urgent_round := v_request.urgent_approval_round;
+
+    IF p_new_priority = 'urgent' THEN
+        -- A new round is required when urgent priority is
+        -- assigned or its justification changes.
+        IF v_request.priority <> 'urgent'
+           OR v_request.priority_reason IS DISTINCT FROM v_reason THEN
+            v_urgent_round := v_urgent_round + 1;
+        END IF;
+
+        v_urgent_status := 'pending';
+    ELSE
+        v_urgent_status := 'not_required';
+    END IF;
 
     INSERT INTO transfer_request_priority_history (
         transfer_request_id,
@@ -215,13 +292,15 @@ BEGIN
         p_user_id,
         p_operation_key
     )
-    RETURNING id INTO v_history_id;
+    RETURNING id
+    INTO v_history_id;
 
     UPDATE transfer_requests
     SET
         priority = p_new_priority,
         priority_reason = v_reason,
         urgent_approval_status = v_urgent_status,
+        urgent_approval_round = v_urgent_round,
         updated_at = NOW()
     WHERE id = p_transfer_request_id;
 
@@ -275,8 +354,12 @@ AS $$
 DECLARE
     v_request RECORD;
     v_existing RECORD;
+
     v_decision_id UUID;
     v_comment TEXT;
+
+    v_approval_count INTEGER;
+    v_new_status TEXT;
 BEGIN
     IF p_transfer_request_id IS NULL
        OR p_user_id IS NULL
@@ -325,6 +408,7 @@ BEGIN
         RAISE EXCEPTION 'URGENT_PRIORITY_APPROVAL_FORBIDDEN';
     END IF;
 
+    -- Serialize all decisions for this request.
     SELECT *
     INTO v_request
     FROM transfer_requests
@@ -343,6 +427,10 @@ BEGIN
         RAISE EXCEPTION 'URGENT_PRIORITY_ALREADY_DECIDED';
     END IF;
 
+    IF v_request.status NOT IN ('draft', 'pending') THEN
+        RAISE EXCEPTION 'URGENT_PRIORITY_DECISION_NOT_ALLOWED';
+    END IF;
+
     IF v_request.created_by = p_user_id THEN
         RAISE EXCEPTION 'REQUEST_CREATOR_CANNOT_APPROVE_OWN_URGENCY';
     END IF;
@@ -352,23 +440,83 @@ BEGIN
         decision,
         comment,
         decided_by,
-        operation_key
+        operation_key,
+        approval_round
     )
     VALUES (
         p_transfer_request_id,
         p_decision,
         v_comment,
         p_user_id,
-        p_operation_key
+        p_operation_key,
+        v_request.urgent_approval_round
     )
-    RETURNING id INTO v_decision_id;
+    RETURNING id
+    INTO v_decision_id;
+
+    IF p_decision = 'rejected' THEN
+        v_new_status := 'rejected';
+    ELSE
+        SELECT COUNT(*)
+        INTO v_approval_count
+        FROM transfer_request_urgent_approvals
+        WHERE transfer_request_id = p_transfer_request_id
+          AND approval_round = v_request.urgent_approval_round
+          AND decision = 'approved';
+
+        v_new_status :=
+            CASE
+                WHEN v_approval_count >= 2 THEN 'approved'
+                ELSE 'pending'
+            END;
+    END IF;
 
     UPDATE transfer_requests
     SET
-        urgent_approval_status = p_decision,
+        urgent_approval_status = v_new_status,
         updated_at = NOW()
     WHERE id = p_transfer_request_id;
 
     RETURN v_decision_id;
+END;
+$$;
+
+
+-- =========================================================
+-- 8. VERIFY REQUIRED OBJECTS
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regprocedure(
+        'public.change_transfer_request_priority(uuid,text,text,uuid,uuid)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_PRIORITY_FUNCTION_MISSING';
+    END IF;
+
+    IF to_regprocedure(
+        'public.decide_transfer_request_urgent_priority(uuid,uuid,text,text,uuid)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'URGENT_PRIORITY_DECISION_FUNCTION_MISSING';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'transfer_requests'
+          AND column_name = 'urgent_approval_round'
+    ) THEN
+        RAISE EXCEPTION 'URGENT_APPROVAL_ROUND_COLUMN_MISSING';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND indexname = 'uq_transfer_request_urgent_approval_user_round'
+    ) THEN
+        RAISE EXCEPTION 'URGENT_APPROVAL_USER_ROUND_INDEX_MISSING';
+    END IF;
 END;
 $$;
