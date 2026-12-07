@@ -18,7 +18,8 @@ CREATE TABLE transfer_request_approvals (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 
     transfer_request_id UUID NOT NULL
-        REFERENCES transfer_requests(id) ON DELETE RESTRICT,
+        REFERENCES transfer_requests(id)
+        ON DELETE RESTRICT,
 
     decision TEXT NOT NULL
         CHECK (decision IN ('approved', 'returned')),
@@ -26,7 +27,8 @@ CREATE TABLE transfer_request_approvals (
     comment TEXT,
 
     decided_by UUID NOT NULL
-        REFERENCES users(id) ON DELETE RESTRICT,
+        REFERENCES users(id)
+        ON DELETE RESTRICT,
 
     operation_key UUID NOT NULL UNIQUE,
 
@@ -42,12 +44,15 @@ CREATE TABLE transfer_request_approvals (
         CHECK (
             decision <> 'returned'
             OR NULLIF(BTRIM(comment), '') IS NOT NULL
-        )
+        ),
+
+    CONSTRAINT uq_transfer_request_approval_decision_user
+        UNIQUE (transfer_request_id, decided_by)
 );
 
 
 CREATE INDEX idx_transfer_request_approvals_request
-    ON transfer_request_approvals(
+    ON transfer_request_approvals (
         transfer_request_id,
         decided_at DESC
     );
@@ -124,23 +129,31 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_HAS_NO_ITEMS';
     END IF;
 
+    -- Every item must have active source allocations
+    -- covering its complete uncancelled quantity.
     IF EXISTS (
         SELECT 1
         FROM transfer_request_items tri
         LEFT JOIN LATERAL (
-            SELECT COALESCE(SUM(trs.allocated_quantity), 0) AS allocated
+            SELECT COALESCE(
+                SUM(trs.allocated_quantity),
+                0
+            ) AS allocated
             FROM transfer_request_sources trs
             WHERE trs.transfer_request_item_id = tri.id
               AND trs.is_active = TRUE
         ) allocation ON TRUE
         WHERE tri.transfer_request_id = p_transfer_request_id
-          AND allocation.allocated <> (
-              tri.requested_quantity - tri.cancelled_quantity
-          )
+          AND allocation.allocated <>
+              (
+                  tri.requested_quantity
+                  - tri.cancelled_quantity
+              )
     ) THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_ALLOCATION_INCOMPLETE';
     END IF;
 
+    -- Inactive sources cannot retain active reservations.
     IF EXISTS (
         SELECT 1
         FROM transfer_request_sources trs
@@ -179,6 +192,7 @@ DECLARE
     v_request RECORD;
     v_existing RECORD;
     v_approval_id UUID;
+    v_comment TEXT;
 BEGIN
     IF p_transfer_request_id IS NULL
        OR p_user_id IS NULL
@@ -186,11 +200,14 @@ BEGIN
         RAISE EXCEPTION 'REQUIRED_APPROVAL_ARGUMENT_MISSING';
     END IF;
 
-    IF p_comment IS NOT NULL
-       AND LENGTH(BTRIM(p_comment)) > 2000 THEN
+    v_comment := NULLIF(BTRIM(p_comment), '');
+
+    IF v_comment IS NOT NULL
+       AND LENGTH(v_comment) > 2000 THEN
         RAISE EXCEPTION 'APPROVAL_COMMENT_TOO_LONG';
     END IF;
 
+    -- Idempotency.
     PERFORM pg_advisory_xact_lock(
         hashtextextended(p_operation_key::TEXT, 0)
     );
@@ -204,7 +221,7 @@ BEGIN
         IF v_existing.transfer_request_id <> p_transfer_request_id
            OR v_existing.decision <> 'approved'
            OR v_existing.decided_by <> p_user_id
-           OR v_existing.comment IS DISTINCT FROM NULLIF(BTRIM(p_comment), '') THEN
+           OR v_existing.comment IS DISTINCT FROM v_comment THEN
             RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED';
         END IF;
 
@@ -215,6 +232,7 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_APPROVAL_FORBIDDEN';
     END IF;
 
+    -- Canonical request-first locking.
     SELECT *
     INTO v_request
     FROM transfer_requests
@@ -252,11 +270,22 @@ BEGIN
     VALUES (
         p_transfer_request_id,
         'approved',
-        NULLIF(BTRIM(p_comment), ''),
+        v_comment,
         p_user_id,
         p_operation_key
     )
-    RETURNING id INTO v_approval_id;
+    RETURNING id
+    INTO v_approval_id;
+
+    -- Record actor and reason for migration 0024 history trigger.
+    PERFORM set_transfer_request_status_context(
+        p_user_id,
+        COALESCE(
+            v_comment,
+            'Transfer request approved'
+        ),
+        'normal'
+    );
 
     UPDATE transfer_requests
     SET
@@ -264,6 +293,24 @@ BEGIN
         approved_at = NOW(),
         updated_at = NOW()
     WHERE id = p_transfer_request_id;
+
+    PERFORM set_config(
+        'app.transfer_request_status_user_id',
+        '',
+        TRUE
+    );
+
+    PERFORM set_config(
+        'app.transfer_request_status_reason',
+        '',
+        TRUE
+    );
+
+    PERFORM set_config(
+        'app.transfer_request_status_operation',
+        '',
+        TRUE
+    );
 
     RETURN v_approval_id;
 END;
@@ -315,7 +362,7 @@ BEGIN
         IF v_existing.transfer_request_id <> p_transfer_request_id
            OR v_existing.decision <> 'returned'
            OR v_existing.decided_by <> p_user_id
-           OR v_existing.comment <> BTRIM(p_comment) THEN
+           OR v_existing.comment IS DISTINCT FROM BTRIM(p_comment) THEN
             RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED';
         END IF;
 
@@ -358,7 +405,14 @@ BEGIN
         p_user_id,
         p_operation_key
     )
-    RETURNING id INTO v_approval_id;
+    RETURNING id
+    INTO v_approval_id;
+
+    PERFORM set_transfer_request_status_context(
+        p_user_id,
+        BTRIM(p_comment),
+        'normal'
+    );
 
     UPDATE transfer_requests
     SET
@@ -367,6 +421,51 @@ BEGIN
         updated_at = NOW()
     WHERE id = p_transfer_request_id;
 
+    PERFORM set_config(
+        'app.transfer_request_status_user_id',
+        '',
+        TRUE
+    );
+
+    PERFORM set_config(
+        'app.transfer_request_status_reason',
+        '',
+        TRUE
+    );
+
+    PERFORM set_config(
+        'app.transfer_request_status_operation',
+        '',
+        TRUE
+    );
+
     RETURN v_approval_id;
+END;
+$$;
+
+
+-- =========================================================
+-- 8. VERIFY REQUIRED OBJECTS
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regprocedure(
+        'public.approve_transfer_request(uuid,uuid,uuid,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_APPROVAL_FUNCTION_MISSING';
+    END IF;
+
+    IF to_regprocedure(
+        'public.return_transfer_request_for_revision(uuid,uuid,uuid,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_RETURN_FUNCTION_MISSING';
+    END IF;
+
+    IF to_regprocedure(
+        'public.set_transfer_request_status_context(uuid,text,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_STATUS_CONTEXT_FUNCTION_MISSING';
+    END IF;
 END;
 $$;
