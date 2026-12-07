@@ -80,7 +80,8 @@ CREATE TABLE inventory_receipt_items (
 
   supplier_name TEXT,
 
-  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  quantity INTEGER NOT NULL
+    CHECK (quantity > 0),
 
   comment TEXT,
 
@@ -101,6 +102,9 @@ CREATE INDEX idx_inventory_receipt_items_product
 CREATE TABLE inventory_movements (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 
+  inventory_id UUID NOT NULL
+    REFERENCES inventory(id) ON DELETE RESTRICT,
+
   storage_point_id UUID NOT NULL
     REFERENCES storage_points(id) ON DELETE RESTRICT,
 
@@ -109,10 +113,14 @@ CREATE TABLE inventory_movements (
 
   movement_type TEXT NOT NULL,
 
-  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  quantity INTEGER NOT NULL
+    CHECK (quantity > 0),
 
-  quantity_before INTEGER NOT NULL CHECK (quantity_before >= 0),
-  quantity_after INTEGER NOT NULL CHECK (quantity_after >= 0),
+  quantity_before INTEGER NOT NULL
+    CHECK (quantity_before >= 0),
+
+  quantity_after INTEGER NOT NULL
+    CHECK (quantity_after >= 0),
 
   reference_type TEXT,
   reference_id UUID,
@@ -129,6 +137,7 @@ CREATE TABLE inventory_movements (
       movement_type IN (
         'receipt',
         'shipment_load',
+        'shipment_unload',
         'shipment_receive',
         'shipment_return',
         'salvage_return',
@@ -142,6 +151,7 @@ CREATE TABLE inventory_movements (
       (
         movement_type IN (
           'receipt',
+          'shipment_unload',
           'shipment_receive',
           'shipment_return',
           'salvage_return'
@@ -150,7 +160,10 @@ CREATE TABLE inventory_movements (
       )
       OR
       (
-        movement_type IN ('shipment_load', 'writeoff')
+        movement_type IN (
+          'shipment_load',
+          'writeoff'
+        )
         AND quantity_after = quantity_before - quantity
       )
       OR
@@ -164,6 +177,9 @@ CREATE TABLE inventory_movements (
 
 CREATE INDEX idx_inventory_movements_point_product
   ON inventory_movements(storage_point_id, product_id);
+
+CREATE INDEX idx_inventory_movements_inventory_created
+  ON inventory_movements(inventory_id, created_at DESC);
 
 CREATE INDEX idx_inventory_movements_reference
   ON inventory_movements(reference_type, reference_id);
@@ -184,7 +200,8 @@ CREATE TABLE inventory_reservations (
 
   transfer_request_source_id UUID NOT NULL,
 
-  reserved_quantity INTEGER NOT NULL CHECK (reserved_quantity > 0),
+  reserved_quantity INTEGER NOT NULL
+    CHECK (reserved_quantity > 0),
 
   consumed_quantity INTEGER NOT NULL DEFAULT 0
     CHECK (consumed_quantity >= 0),
@@ -223,7 +240,8 @@ CREATE TABLE inventory_reservation_movements (
 
   movement_type TEXT NOT NULL,
 
-  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  quantity INTEGER NOT NULL
+    CHECK (quantity > 0),
 
   reference_type TEXT,
   reference_id UUID,
@@ -301,7 +319,8 @@ CREATE TABLE inventory_block_movements (
 
   movement_type TEXT NOT NULL,
 
-  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  quantity INTEGER NOT NULL
+    CHECK (quantity > 0),
 
   reference_type TEXT,
   reference_id UUID,
@@ -323,40 +342,3 @@ CREATE INDEX idx_inventory_block_movements_block
 
 CREATE INDEX idx_inventory_block_movements_reference
   ON inventory_block_movements(reference_type, reference_id);
-
-
--- =====================================================
--- 8. CLOSED STORAGE POINT INVENTORY INSPECTIONS
--- =====================================================
-
-CREATE TABLE storage_point_inventory_inspections (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-
-  storage_point_id UUID NOT NULL
-    REFERENCES storage_points(id) ON DELETE RESTRICT,
-
-  product_id UUID NOT NULL
-    REFERENCES products(id) ON DELETE RESTRICT,
-
-  inspected_quantity INTEGER NOT NULL
-    CHECK (inspected_quantity >= 0),
-
-  available_quantity INTEGER NOT NULL
-    CHECK (available_quantity >= 0),
-
-  inspected_by UUID NOT NULL
-    REFERENCES users(id) ON DELETE RESTRICT,
-
-  comment TEXT,
-
-  inspected_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-
-  CONSTRAINT chk_inspection_available_quantity
-    CHECK (available_quantity <= inspected_quantity),
-
-  CONSTRAINT uq_storage_point_inspection
-    UNIQUE (storage_point_id, product_id, inspected_at)
-);
-
-CREATE INDEX idx_storage_point_inspections_point
-  ON storage_point_inventory_inspections(storage_point_id);
