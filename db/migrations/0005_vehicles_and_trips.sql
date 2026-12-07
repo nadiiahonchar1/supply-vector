@@ -50,7 +50,27 @@ CREATE INDEX idx_vehicles_status
 
 
 -- =========================================================
--- 2. DRIVER LICENSE CATEGORIES
+-- 2. VEHICLE DELETION PROTECTION
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION prevent_vehicle_deletion()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'VEHICLES_CANNOT_BE_DELETED';
+END;
+$$;
+
+CREATE TRIGGER trg_vehicles_prevent_delete
+BEFORE DELETE
+ON vehicles
+FOR EACH ROW
+EXECUTE FUNCTION prevent_vehicle_deletion();
+
+
+-- =========================================================
+-- 3. DRIVER LICENSE CATEGORIES
 -- =========================================================
 
 CREATE TABLE driver_license_categories (
@@ -69,7 +89,7 @@ CREATE TABLE driver_license_categories (
 
 
 -- =========================================================
--- 3. EMPLOYEE DRIVER LICENSES
+-- 4. EMPLOYEE DRIVER LICENSES
 -- =========================================================
 
 CREATE TABLE employee_driver_licenses (
@@ -111,7 +131,7 @@ CREATE INDEX idx_employee_driver_licenses_category
 
 
 -- =========================================================
--- 4. EMPLOYEE-VEHICLE AUTHORIZATIONS
+-- 5. EMPLOYEE-VEHICLE AUTHORIZATIONS
 -- =========================================================
 
 CREATE TABLE employee_vehicle_authorizations (
@@ -153,7 +173,7 @@ CREATE INDEX idx_employee_vehicle_authorizations_vehicle
 
 
 -- =========================================================
--- 5. TRIPS
+-- 6. TRIPS
 -- =========================================================
 
 CREATE TABLE trips (
@@ -204,8 +224,12 @@ CREATE TABLE trips (
             )
             OR
             (
-                status IN ('planned', 'ready', 'cancelled')
+                status IN ('planned', 'ready')
                 AND actual_departure_at IS NULL
+            )
+            OR
+            (
+                status = 'cancelled'
             )
         ),
 
@@ -246,7 +270,7 @@ CREATE UNIQUE INDEX uq_trips_driver_active_assignment
 
 
 -- =========================================================
--- 6. TRIP STOPS
+-- 7. TRIP STOPS
 -- =========================================================
 
 CREATE TABLE trip_stops (
@@ -305,7 +329,7 @@ CREATE INDEX idx_trip_stops_storage_point
 
 
 -- =========================================================
--- 7. TRIP EVENTS
+-- 8. TRIP EVENTS
 -- =========================================================
 
 CREATE TABLE trip_events (
@@ -336,7 +360,7 @@ CREATE INDEX idx_trip_events_trip
 
 
 -- =========================================================
--- 8. LINK SHIPMENTS TO TRIPS
+-- 9. LINK SHIPMENTS TO TRIPS
 -- =========================================================
 
 ALTER TABLE shipments
@@ -348,7 +372,7 @@ CREATE INDEX idx_shipments_trip
 
 
 -- =========================================================
--- 9. IMMUTABLE TRIP HISTORY
+-- 10. IMMUTABLE TRIP HISTORY
 -- =========================================================
 
 CREATE TRIGGER trg_trip_events_immutable
