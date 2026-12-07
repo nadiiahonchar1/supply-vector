@@ -128,51 +128,57 @@ RETURNS UUID
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_item RECORD;
+    v_request_id UUID;
     v_request RECORD;
+    v_item RECORD;
     v_existing RECORD;
 
     v_cancellation_id UUID;
 
-    v_received BIGINT := 0;
-    v_loaded BIGINT := 0;
-    v_resolved BIGINT := 0;
-    v_unresolved_loaded BIGINT := 0;
+    v_received BIGINT;
+    v_loaded BIGINT;
+    v_unloaded BIGINT;
+    v_resolved BIGINT;
+    v_unresolved BIGINT;
 
-    v_active_reserved BIGINT := 0;
-    v_selected_release BIGINT := 0;
-    v_unreserved_quantity BIGINT := 0;
-
-    v_source_allocated BIGINT := 0;
-    v_cancelled_total BIGINT := 0;
+    v_active_reserved BIGINT;
+    v_selected_release BIGINT;
+    v_unreserved_cancel BIGINT;
 
     v_release RECORD;
     v_reservation RECORD;
     v_source RECORD;
 
-    v_remaining_reserved BIGINT;
-    v_release_movement_id UUID;
+    v_source_received BIGINT;
+    v_source_loaded BIGINT;
+    v_source_unloaded BIGINT;
+    v_source_resolved BIGINT;
+    v_source_unresolved BIGINT;
+    v_source_reserved BIGINT;
+    v_source_selected_release BIGINT;
+    v_source_cancelled BIGINT;
+    v_source_capacity BIGINT;
+    v_source_cancel_quantity BIGINT;
 
     v_release_operation_key UUID;
+    v_release_movement_id UUID;
     v_release_reason TEXT;
 
-    v_release_total BIGINT;
+    v_remaining_cancel BIGINT;
+    v_new_allocation BIGINT;
 BEGIN
+    -- -----------------------------------------------------
+    -- 5.1. Basic validation
+    -- -----------------------------------------------------
 
-    -- -----------------------------------------------------
-    -- Basic validation
-    -- -----------------------------------------------------
+    IF p_transfer_request_item_id IS NULL
+       OR p_user_id IS NULL
+       OR p_operation_key IS NULL THEN
+        RAISE EXCEPTION 'REQUIRED_ARGUMENT_MISSING';
+    END IF;
 
     IF p_quantity IS NULL OR p_quantity <= 0 THEN
         RAISE EXCEPTION 'INVALID_QUANTITY';
-    END IF;
-
-    IF p_user_id IS NULL THEN
-        RAISE EXCEPTION 'ACTOR_REQUIRED';
-    END IF;
-
-    IF p_operation_key IS NULL THEN
-        RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
     END IF;
 
     IF p_reservation_releases IS NULL
@@ -180,13 +186,14 @@ BEGIN
         RAISE EXCEPTION 'INVALID_RESERVATION_RELEASE_LIST';
     END IF;
 
-    IF p_reason IS NULL OR BTRIM(p_reason) = '' THEN
+    IF NULLIF(BTRIM(p_reason), '') IS NULL
+       OR LENGTH(BTRIM(p_reason)) > 2000 THEN
         RAISE EXCEPTION 'CANCELLATION_REASON_REQUIRED';
     END IF;
 
 
     -- -----------------------------------------------------
-    -- Idempotency
+    -- 5.2. Idempotency
     -- -----------------------------------------------------
 
     PERFORM pg_advisory_xact_lock(
@@ -199,7 +206,6 @@ BEGIN
     WHERE operation_key = p_operation_key;
 
     IF FOUND THEN
-
         IF v_existing.transfer_request_item_id
                 IS DISTINCT FROM p_transfer_request_item_id
            OR v_existing.quantity
@@ -216,112 +222,60 @@ BEGIN
 
 
     -- -----------------------------------------------------
-    -- Lock request item and request
+    -- 5.3. Discover request without acquiring a row lock
     -- -----------------------------------------------------
 
-    SELECT *
-    INTO v_item
+    SELECT transfer_request_id
+    INTO v_request_id
     FROM transfer_request_items
-    WHERE id = p_transfer_request_item_id
-    FOR UPDATE;
+    WHERE id = p_transfer_request_item_id;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_ITEM_NOT_FOUND';
     END IF;
 
+
+    -- -----------------------------------------------------
+    -- 5.4. Canonical lock order:
+    --      request -> item -> sources
+    -- -----------------------------------------------------
+
     SELECT *
     INTO v_request
     FROM transfer_requests
-    WHERE id = v_item.transfer_request_id
+    WHERE id = v_request_id
     FOR UPDATE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_FOUND';
     END IF;
 
+    SELECT *
+    INTO v_item
+    FROM transfer_request_items
+    WHERE id = p_transfer_request_item_id
+      AND transfer_request_id = v_request.id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_ITEM_NOT_FOUND';
+    END IF;
+
     IF v_request.status NOT IN ('approved', 'in_progress') THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_CANCELLABLE';
     END IF;
 
-
-    -- -----------------------------------------------------
-    -- Calculate received quantity
-    -- -----------------------------------------------------
-
-    SELECT COALESCE(SUM(sco.quantity), 0)
-    INTO v_received
-    FROM shipment_cargo_operations sco
-    JOIN shipment_items si
-        ON si.id = sco.shipment_item_id
-    JOIN transfer_request_sources trs
-        ON trs.id = si.transfer_request_source_id
-    WHERE trs.transfer_request_item_id = p_transfer_request_item_id
-      AND sco.operation_type = 'receive';
+    -- Lock all source allocations in deterministic order
+    -- before touching reservations or inventory.
+    PERFORM trs.id
+    FROM transfer_request_sources trs
+    WHERE trs.transfer_request_item_id = v_item.id
+    ORDER BY trs.id
+    FOR UPDATE;
 
 
     -- -----------------------------------------------------
-    -- Calculate loaded quantity
-    -- -----------------------------------------------------
-
-    SELECT COALESCE(SUM(sco.quantity), 0)
-    INTO v_loaded
-    FROM shipment_cargo_operations sco
-    JOIN shipment_items si
-        ON si.id = sco.shipment_item_id
-    JOIN transfer_request_sources trs
-        ON trs.id = si.transfer_request_source_id
-    WHERE trs.transfer_request_item_id = p_transfer_request_item_id
-      AND sco.operation_type = 'load';
-
-
-    -- -----------------------------------------------------
-    -- Calculate physically resolved loaded cargo
-    -- -----------------------------------------------------
-
-    SELECT COALESCE(SUM(sco.quantity), 0)
-    INTO v_resolved
-    FROM shipment_cargo_operations sco
-    JOIN shipment_items si
-        ON si.id = sco.shipment_item_id
-    JOIN transfer_request_sources trs
-        ON trs.id = si.transfer_request_source_id
-    WHERE trs.transfer_request_item_id = p_transfer_request_item_id
-      AND sco.operation_type IN (
-          'receive',
-          'return',
-          'loss',
-          'writeoff',
-          'unload_before_departure'
-      );
-
-    v_unresolved_loaded := v_loaded - v_resolved;
-
-    IF v_unresolved_loaded < 0 THEN
-        RAISE EXCEPTION 'INVALID_CARGO_BALANCE';
-    END IF;
-
-
-    -- -----------------------------------------------------
-    -- Calculate active reservations
-    -- -----------------------------------------------------
-
-    SELECT COALESCE(
-        SUM(
-            ir.reserved_quantity
-            - ir.consumed_quantity
-            - ir.released_quantity
-        ),
-        0
-    )
-    INTO v_active_reserved
-    FROM inventory_reservations ir
-    JOIN transfer_request_sources trs
-        ON trs.id = ir.transfer_request_source_id
-    WHERE trs.transfer_request_item_id = p_transfer_request_item_id;
-
-
-    -- -----------------------------------------------------
-    -- Validate reservation release payload
+    -- 5.5. Validate reservation release payload
     -- -----------------------------------------------------
 
     IF EXISTS (
@@ -347,7 +301,7 @@ BEGIN
         RAISE EXCEPTION 'DUPLICATE_RESERVATION_RELEASE';
     END IF;
 
-    SELECT COALESCE(SUM(r.quantity), 0)
+    SELECT COALESCE(SUM(r.quantity), 0)::BIGINT
     INTO v_selected_release
     FROM jsonb_to_recordset(p_reservation_releases)
         AS r(reservation_id UUID, quantity INTEGER);
@@ -356,12 +310,12 @@ BEGIN
         RAISE EXCEPTION 'RESERVATION_RELEASE_EXCEEDS_CANCELLATION';
     END IF;
 
+    v_unreserved_cancel := p_quantity - v_selected_release;
+
 
     -- -----------------------------------------------------
-    -- Validate total released reservations
+    -- 5.6. Validate selected reservations belong to item
     -- -----------------------------------------------------
-
-    v_release_total := 0;
 
     FOR v_release IN
         SELECT
@@ -369,73 +323,142 @@ BEGIN
             r.quantity
         FROM jsonb_to_recordset(p_reservation_releases)
             AS r(reservation_id UUID, quantity INTEGER)
+        ORDER BY r.reservation_id
     LOOP
-
         SELECT *
         INTO v_reservation
         FROM inventory_reservations
-        WHERE id = v_release.reservation_id
-        FOR UPDATE;
+        WHERE id = v_release.reservation_id;
 
         IF NOT FOUND THEN
             RAISE EXCEPTION 'INVENTORY_RESERVATION_NOT_FOUND';
         END IF;
 
-        SELECT *
-        INTO v_source
-        FROM transfer_request_sources
-        WHERE id = v_reservation.transfer_request_source_id
-        FOR UPDATE;
-
-        IF NOT FOUND
-           OR v_source.transfer_request_item_id
-                <> p_transfer_request_item_id THEN
+        IF NOT EXISTS (
+            SELECT 1
+            FROM transfer_request_sources trs
+            WHERE trs.id = v_reservation.transfer_request_source_id
+              AND trs.transfer_request_item_id = v_item.id
+        ) THEN
             RAISE EXCEPTION 'RESERVATION_SOURCE_MISMATCH';
         END IF;
 
-        v_remaining_reserved :=
-            v_reservation.reserved_quantity
-            - v_reservation.consumed_quantity
-            - v_reservation.released_quantity;
-
-        IF v_release.quantity > v_remaining_reserved THEN
+        IF v_reservation.reserved_quantity
+           - v_reservation.consumed_quantity
+           - v_reservation.released_quantity
+           < v_release.quantity THEN
             RAISE EXCEPTION 'RESERVATION_RELEASE_EXCEEDS_REMAINING';
         END IF;
-
-        v_release_total := v_release_total + v_release.quantity;
-
     END LOOP;
 
 
     -- -----------------------------------------------------
-    -- Validate cancellable quantity
+    -- 5.7. Calculate item cargo balance
     -- -----------------------------------------------------
 
-    v_unreserved_quantity :=
-        v_item.requested_quantity
-        - v_item.cancelled_quantity
-        - v_received
-        - v_unresolved_loaded
-        - v_active_reserved;
+    SELECT
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'receive'
+            ),
+            0
+        )::BIGINT,
 
-    IF v_unreserved_quantity < 0 THEN
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'load'
+            ),
+            0
+        )::BIGINT,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type = 'unload_before_departure'
+            ),
+            0
+        )::BIGINT,
+
+        COALESCE(
+            SUM(sco.quantity) FILTER (
+                WHERE sco.operation_type IN (
+                    'receive',
+                    'return',
+                    'loss',
+                    'writeoff'
+                )
+            ),
+            0
+        )::BIGINT
+    INTO
+        v_received,
+        v_loaded,
+        v_unloaded,
+        v_resolved
+    FROM transfer_request_sources trs
+    JOIN shipment_items si
+        ON si.transfer_request_source_id = trs.id
+    JOIN shipment_cargo_operations sco
+        ON sco.shipment_item_id = si.id
+    WHERE trs.transfer_request_item_id = v_item.id;
+
+    v_unresolved := v_loaded - v_unloaded - v_resolved;
+
+    IF v_unresolved < 0 THEN
+        RAISE EXCEPTION 'INVALID_CARGO_BALANCE';
+    END IF;
+
+
+    -- -----------------------------------------------------
+    -- 5.8. Calculate active reservation balance
+    -- -----------------------------------------------------
+
+    SELECT COALESCE(
+        SUM(
+            ir.reserved_quantity::BIGINT
+            - ir.consumed_quantity::BIGINT
+            - ir.released_quantity::BIGINT
+        ),
+        0
+    )
+    INTO v_active_reserved
+    FROM inventory_reservations ir
+    JOIN transfer_request_sources trs
+        ON trs.id = ir.transfer_request_source_id
+    WHERE trs.transfer_request_item_id = v_item.id;
+
+    IF v_active_reserved < 0 THEN
+        RAISE EXCEPTION 'INVALID_RESERVATION_BALANCE';
+    END IF;
+
+    IF v_item.cancelled_quantity::BIGINT
+       + v_received
+       + v_unresolved
+       + v_active_reserved
+       > v_item.requested_quantity THEN
         RAISE EXCEPTION 'INVALID_TRANSFER_REQUEST_BALANCE';
     END IF;
 
-    IF p_quantity > v_unreserved_quantity + v_selected_release THEN
-        RAISE EXCEPTION 'CANCELLATION_EXCEEDS_UNCOMMITTED_QUANTITY';
+    IF p_quantity::BIGINT >
+       v_item.requested_quantity::BIGINT
+       - v_item.cancelled_quantity::BIGINT
+       - v_received
+       - v_unresolved THEN
+        RAISE EXCEPTION 'CANCELLATION_EXCEEDS_REMAINING_NEED';
     END IF;
 
-    IF v_item.cancelled_quantity + p_quantity >
-       v_item.requested_quantity
+    IF p_quantity::BIGINT >
+       v_item.requested_quantity::BIGINT
+       - v_item.cancelled_quantity::BIGINT
        - v_received
-       - v_unresolved_loaded THEN
-        RAISE EXCEPTION 'CANCELLATION_EXCEEDS_REMAINING_NEED';
+       - v_unresolved
+       - v_active_reserved
+       + v_selected_release THEN
+        RAISE EXCEPTION 'CANCELLATION_EXCEEDS_UNCOMMITTED_QUANTITY';
     END IF;
 
 
     -- -----------------------------------------------------
-    -- Create cancellation record
+    -- 5.9. Create immutable cancellation record
     -- -----------------------------------------------------
 
     INSERT INTO transfer_request_item_cancellations (
@@ -446,7 +469,7 @@ BEGIN
         created_by
     )
     VALUES (
-        p_transfer_request_item_id,
+        v_item.id,
         p_quantity,
         BTRIM(p_reason),
         p_operation_key,
@@ -457,7 +480,7 @@ BEGIN
 
 
     -- -----------------------------------------------------
-    -- Release selected reservations
+    -- 5.10. Release explicitly selected reservations
     -- -----------------------------------------------------
 
     FOR v_release IN
@@ -466,24 +489,22 @@ BEGIN
             r.quantity
         FROM jsonb_to_recordset(p_reservation_releases)
             AS r(reservation_id UUID, quantity INTEGER)
+        ORDER BY r.reservation_id
     LOOP
-
         SELECT *
         INTO v_reservation
         FROM inventory_reservations
         WHERE id = v_release.reservation_id
         FOR UPDATE;
 
-        SELECT *
-        INTO v_source
-        FROM transfer_request_sources
-        WHERE id = v_reservation.transfer_request_source_id
-        FOR UPDATE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'INVENTORY_RESERVATION_NOT_FOUND';
+        END IF;
 
         v_release_operation_key := gen_random_uuid();
 
         v_release_reason :=
-            'Transfer request cancellation: '
+            'Transfer request quantity cancellation: '
             || BTRIM(p_reason);
 
         PERFORM release_inventory_reservation(
@@ -500,6 +521,10 @@ BEGIN
         INTO v_release_movement_id
         FROM inventory_reservation_movements
         WHERE operation_key = v_release_operation_key;
+
+        IF v_release_movement_id IS NULL THEN
+            RAISE EXCEPTION 'RESERVATION_RELEASE_MOVEMENT_NOT_FOUND';
+        END IF;
 
         INSERT INTO transfer_request_item_cancellation_reservations (
             cancellation_id,
@@ -519,66 +544,219 @@ BEGIN
             transfer_request_source_id,
             quantity
         )
-        VALUES (
+        SELECT
             v_cancellation_id,
-            v_source.id,
+            ir.transfer_request_source_id,
             v_release.quantity
+        FROM inventory_reservations ir
+        WHERE ir.id = v_release.reservation_id
+        ON CONFLICT (
+            cancellation_id,
+            transfer_request_source_id
         )
-        ON CONFLICT (cancellation_id, transfer_request_source_id)
         DO UPDATE
         SET quantity =
             transfer_request_item_cancellation_sources.quantity
             + EXCLUDED.quantity;
-
     END LOOP;
 
 
     -- -----------------------------------------------------
-    -- Record unreserved cancellation against sources
+    -- 5.11. Attribute unreserved cancellation to sources
     -- -----------------------------------------------------
+
+    v_remaining_cancel := v_unreserved_cancel;
 
     FOR v_source IN
         SELECT
             trs.id,
             trs.allocated_quantity,
-            trs.transfer_request_item_id
+            trs.is_active
         FROM transfer_request_sources trs
-        WHERE trs.transfer_request_item_id = p_transfer_request_item_id
+        WHERE trs.transfer_request_item_id = v_item.id
+          AND trs.is_active = TRUE
         ORDER BY trs.id
-        FOR UPDATE
     LOOP
+        EXIT WHEN v_remaining_cancel = 0;
 
-        SELECT COALESCE(SUM(quantity), 0)
-        INTO v_source_allocated
+        SELECT
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type = 'receive'
+                ),
+                0
+            )::BIGINT,
+
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type = 'load'
+                ),
+                0
+            )::BIGINT,
+
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type = 'unload_before_departure'
+                ),
+                0
+            )::BIGINT,
+
+            COALESCE(
+                SUM(sco.quantity) FILTER (
+                    WHERE sco.operation_type IN (
+                        'receive',
+                        'return',
+                        'loss',
+                        'writeoff'
+                    )
+                ),
+                0
+            )::BIGINT
+        INTO
+            v_source_received,
+            v_source_loaded,
+            v_source_unloaded,
+            v_source_resolved
+        FROM shipment_items si
+        JOIN shipment_cargo_operations sco
+            ON sco.shipment_item_id = si.id
+        WHERE si.transfer_request_source_id = v_source.id;
+
+        v_source_unresolved :=
+            v_source_loaded
+            - v_source_unloaded
+            - v_source_resolved;
+
+        IF v_source_unresolved < 0 THEN
+            RAISE EXCEPTION 'INVALID_SOURCE_CARGO_BALANCE';
+        END IF;
+
+        SELECT COALESCE(
+            SUM(
+                ir.reserved_quantity::BIGINT
+                - ir.consumed_quantity::BIGINT
+                - ir.released_quantity::BIGINT
+            ),
+            0
+        )
+        INTO v_source_reserved
+        FROM inventory_reservations ir
+        WHERE ir.transfer_request_source_id = v_source.id;
+
+        SELECT COALESCE(SUM(r.quantity), 0)::BIGINT
+        INTO v_source_selected_release
+        FROM jsonb_to_recordset(p_reservation_releases)
+            AS r(reservation_id UUID, quantity INTEGER)
+        JOIN inventory_reservations ir
+            ON ir.id = r.reservation_id
+        WHERE ir.transfer_request_source_id = v_source.id;
+
+        SELECT COALESCE(SUM(quantity), 0)::BIGINT
+        INTO v_source_cancelled
         FROM transfer_request_item_cancellation_sources
-        WHERE cancellation_id = v_cancellation_id
-          AND transfer_request_source_id = v_source.id;
+        WHERE transfer_request_source_id = v_source.id;
 
-        IF v_source_allocated >= v_source.allocated_quantity THEN
+        v_source_capacity :=
+            v_source.allocated_quantity::BIGINT
+            - v_source_received
+            - v_source_unresolved
+            - v_source_reserved
+            + v_source_selected_release
+            - v_source_cancelled;
+
+        IF v_source_capacity < 0 THEN
+            RAISE EXCEPTION 'INVALID_SOURCE_ALLOCATION_BALANCE';
+        END IF;
+
+        v_source_cancel_quantity := LEAST(
+            v_remaining_cancel,
+            v_source_capacity
+        );
+
+        IF v_source_cancel_quantity <= 0 THEN
             CONTINUE;
         END IF;
 
+        INSERT INTO transfer_request_item_cancellation_sources (
+            cancellation_id,
+            transfer_request_source_id,
+            quantity
+        )
+        VALUES (
+            v_cancellation_id,
+            v_source.id,
+            v_source_cancel_quantity::INTEGER
+        )
+        ON CONFLICT (
+            cancellation_id,
+            transfer_request_source_id
+        )
+        DO UPDATE
+        SET quantity =
+            transfer_request_item_cancellation_sources.quantity
+            + EXCLUDED.quantity;
+
+        v_remaining_cancel :=
+            v_remaining_cancel - v_source_cancel_quantity;
     END LOOP;
+
+    IF v_remaining_cancel > 0 THEN
+        RAISE EXCEPTION 'CANCELLATION_SOURCE_ALLOCATION_INSUFFICIENT';
+    END IF;
 
 
     -- -----------------------------------------------------
-    -- Update cancelled quantity
+    -- 5.12. Update item cancellation quantity
     -- -----------------------------------------------------
 
     UPDATE transfer_request_items
-    SET cancelled_quantity = cancelled_quantity + p_quantity
-    WHERE id = p_transfer_request_item_id;
+    SET
+        cancelled_quantity = cancelled_quantity + p_quantity,
+        updated_at = NOW()
+    WHERE id = v_item.id;
 
 
     -- -----------------------------------------------------
-    -- Recalculate request status
+    -- 5.13. Recalculate request status
     -- -----------------------------------------------------
 
     PERFORM recalculate_transfer_request_status(
-        v_item.transfer_request_id
+        v_request.id
     );
 
     RETURN v_cancellation_id;
+END;
+$$;
 
+
+-- =========================================================
+-- 6. VERIFY REQUIRED OBJECTS
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regprocedure(
+        'public.cancel_transfer_request_quantity(uuid,integer,jsonb,uuid,uuid,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_QUANTITY_CANCELLATION_FUNCTION_MISSING';
+    END IF;
+
+    IF to_regprocedure(
+        'public.release_inventory_reservation(uuid,integer,text,text,uuid,uuid,uuid)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'RELEASE_INVENTORY_RESERVATION_FUNCTION_MISSING';
+    END IF;
+
+    IF to_regclass(
+        'public.transfer_request_item_cancellation_sources'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'CANCELLATION_SOURCE_HISTORY_TABLE_MISSING';
+    END IF;
+
+    IF to_regclass(
+        'public.transfer_request_item_cancellation_reservations'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'CANCELLATION_RESERVATION_HISTORY_TABLE_MISSING';
+    END IF;
 END;
 $$;
