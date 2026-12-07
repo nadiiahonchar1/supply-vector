@@ -1,3 +1,5 @@
+BEGIN;
+
 -- =========================================================
 -- 1. VEHICLE REQUIRED LICENSE CATEGORIES
 -- =========================================================
@@ -49,7 +51,6 @@ CREATE TABLE trip_route_versions (
         UNIQUE (trip_id, version_number)
 );
 
-
 CREATE INDEX idx_trip_route_versions_trip
     ON trip_route_versions(trip_id, version_number DESC);
 
@@ -79,9 +80,17 @@ CREATE TABLE trip_route_approvals (
     CONSTRAINT fk_trip_route_approval_version
         FOREIGN KEY (trip_id, route_version)
         REFERENCES trip_route_versions(trip_id, version_number)
-        ON DELETE RESTRICT
-);
+        ON DELETE RESTRICT,
 
+    CONSTRAINT uq_trip_route_approval_user
+        UNIQUE (trip_id, route_version, approved_by),
+
+    CONSTRAINT chk_trip_route_approval_comment
+        CHECK (
+            comment IS NULL
+            OR LENGTH(comment) <= 2000
+        )
+);
 
 CREATE INDEX idx_trip_route_approvals_trip
     ON trip_route_approvals(trip_id, route_version);
@@ -100,13 +109,11 @@ BEGIN
 END;
 $$;
 
-
 CREATE TRIGGER trg_trip_route_versions_immutable
 BEFORE UPDATE OR DELETE
 ON trip_route_versions
 FOR EACH ROW
 EXECUTE FUNCTION prevent_trip_route_history_mutation();
-
 
 CREATE TRIGGER trg_trip_route_approvals_immutable
 BEFORE UPDATE OR DELETE
@@ -143,7 +150,45 @@ $$;
 
 
 -- =========================================================
--- 6. CREATE A ROUTE VERSION
+-- 6. VALIDATE ROUTE STOP SEQUENCE
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION validate_trip_route_sequence(
+    p_trip_id UUID
+)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_stop_count BIGINT;
+    v_min_sequence INTEGER;
+    v_max_sequence INTEGER;
+BEGIN
+    SELECT
+        COUNT(*),
+        MIN(sequence_number),
+        MAX(sequence_number)
+    INTO
+        v_stop_count,
+        v_min_sequence,
+        v_max_sequence
+    FROM trip_stops
+    WHERE trip_id = p_trip_id;
+
+    IF v_stop_count < 2 THEN
+        RAISE EXCEPTION 'TRIP_ROUTE_REQUIRES_AT_LEAST_TWO_STOPS';
+    END IF;
+
+    IF v_min_sequence <> 1
+       OR v_max_sequence <> v_stop_count THEN
+        RAISE EXCEPTION 'TRIP_ROUTE_SEQUENCE_NOT_CONTIGUOUS';
+    END IF;
+END;
+$$;
+
+
+-- =========================================================
+-- 7. CREATE A ROUTE VERSION
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION create_trip_route_version(
@@ -160,7 +205,8 @@ DECLARE
     v_version INTEGER;
     v_version_id UUID;
 BEGIN
-    IF p_trip_id IS NULL OR p_user_id IS NULL THEN
+    IF p_trip_id IS NULL
+       OR p_user_id IS NULL THEN
         RAISE EXCEPTION 'TRIP_AND_ACTOR_REQUIRED';
     END IF;
 
@@ -193,11 +239,9 @@ BEGIN
         RAISE EXCEPTION 'TRIP_ROUTE_CAN_ONLY_BE_CREATED_WHILE_PLANNED';
     END IF;
 
-    v_snapshot := get_trip_route_snapshot(p_trip_id);
+    PERFORM validate_trip_route_sequence(p_trip_id);
 
-    IF JSONB_ARRAY_LENGTH(v_snapshot) < 2 THEN
-        RAISE EXCEPTION 'TRIP_ROUTE_REQUIRES_AT_LEAST_TWO_STOPS';
-    END IF;
+    v_snapshot := get_trip_route_snapshot(p_trip_id);
 
     SELECT COALESCE(MAX(version_number), 0) + 1
     INTO v_version
@@ -218,11 +262,13 @@ BEGIN
         v_snapshot,
         p_user_id
     )
-    RETURNING id INTO v_version_id;
+    RETURNING id
+    INTO v_version_id;
 
     UPDATE trips
     SET
         route_version = v_version,
+        updated_by = p_user_id,
         updated_at = NOW()
     WHERE id = p_trip_id;
 
@@ -232,7 +278,7 @@ $$;
 
 
 -- =========================================================
--- 7. ROUTE APPROVAL PERMISSION
+-- 8. ROUTE APPROVAL PERMISSION
 -- =========================================================
 
 INSERT INTO permissions (code, name)
@@ -268,7 +314,7 @@ $$;
 
 
 -- =========================================================
--- 8. APPROVE THE CURRENT ROUTE VERSION
+-- 9. APPROVE THE CURRENT ROUTE VERSION
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION approve_trip_route(
@@ -293,13 +339,27 @@ BEGIN
         RAISE EXCEPTION 'TRIP_APPROVAL_PARAMETERS_REQUIRED';
     END IF;
 
-    PERFORM 1
+    IF p_comment IS NOT NULL
+       AND LENGTH(p_comment) > 2000 THEN
+        RAISE EXCEPTION 'TRIP_APPROVAL_COMMENT_TOO_LONG';
+    END IF;
+
+    SELECT *
+    INTO v_trip
     FROM trips
     WHERE id = p_trip_id
     FOR UPDATE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'TRIP_NOT_FOUND';
+    END IF;
+
+    IF NOT user_can_approve_trip_route(p_user_id) THEN
+        RAISE EXCEPTION 'TRIP_ROUTE_APPROVAL_PERMISSION_REQUIRED';
+    END IF;
+
+    IF v_trip.status <> 'planned' THEN
+        RAISE EXCEPTION 'TRIP_MUST_BE_PLANNED_FOR_ROUTE_APPROVAL';
     END IF;
 
     SELECT *
@@ -310,24 +370,16 @@ BEGIN
     IF FOUND THEN
         IF v_existing.trip_id IS DISTINCT FROM p_trip_id
            OR v_existing.approved_by IS DISTINCT FROM p_user_id
-           OR v_existing.comment IS DISTINCT FROM p_comment THEN
+           OR v_existing.comment IS DISTINCT FROM
+                NULLIF(BTRIM(p_comment), '') THEN
             RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED';
         END IF;
 
+        IF v_existing.route_version <> v_trip.route_version THEN
+            RAISE EXCEPTION 'IDEMPOTENCY_KEY_ROUTE_VERSION_MISMATCH';
+        END IF;
+
         RETURN v_existing.id;
-    END IF;
-
-    IF NOT user_can_approve_trip_route(p_user_id) THEN
-        RAISE EXCEPTION 'TRIP_ROUTE_APPROVAL_PERMISSION_REQUIRED';
-    END IF;
-
-    SELECT *
-    INTO v_trip
-    FROM trips
-    WHERE id = p_trip_id;
-
-    IF v_trip.status <> 'planned' THEN
-        RAISE EXCEPTION 'TRIP_MUST_BE_PLANNED_FOR_ROUTE_APPROVAL';
     END IF;
 
     SELECT route_snapshot
@@ -360,7 +412,8 @@ BEGIN
         NULLIF(BTRIM(p_comment), ''),
         p_operation_key
     )
-    RETURNING id INTO v_approval_id;
+    RETURNING id
+    INTO v_approval_id;
 
     RETURN v_approval_id;
 END;
@@ -368,7 +421,7 @@ $$;
 
 
 -- =========================================================
--- 9. DRIVER AND VEHICLE VALIDATION
+-- 10. DRIVER AND VEHICLE VALIDATION
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION validate_trip_driver_and_vehicle(
@@ -435,7 +488,8 @@ BEGIN
               SELECT 1
               FROM employee_driver_licenses edl
               WHERE edl.employee_id = v_trip.driver_id
-                AND edl.license_category_id = vrl.license_category_id
+                AND edl.license_category_id =
+                    vrl.license_category_id
                 AND edl.valid_from <= CURRENT_DATE
                 AND (
                     edl.valid_until IS NULL
@@ -450,7 +504,7 @@ $$;
 
 
 -- =========================================================
--- 10. SHIPMENT ROUTE VALIDATION
+-- 11. SHIPMENT ROUTE VALIDATION
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION validate_trip_shipment_routes(
@@ -513,7 +567,7 @@ $$;
 
 
 -- =========================================================
--- 11. CAPACITY VALIDATION FOR EACH ROUTE LEG
+-- 12. CAPACITY VALIDATION FOR EACH ROUTE LEG
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION validate_trip_leg_capacity(
@@ -542,10 +596,11 @@ BEGIN
         RAISE EXCEPTION 'TRIP_OR_VEHICLE_NOT_FOUND';
     END IF;
 
+    PERFORM validate_trip_route_sequence(p_trip_id);
+
     FOR v_leg IN
         SELECT
-            current_stop.sequence_number AS leg_start,
-            next_stop.sequence_number AS leg_end
+            current_stop.sequence_number AS leg_start
         FROM trip_stops current_stop
         JOIN trip_stops next_stop
             ON next_stop.trip_id = current_stop.trip_id
@@ -571,6 +626,7 @@ BEGIN
             JOIN products p
                 ON p.id = si.product_id
             WHERE s.trip_id = p_trip_id
+              AND s.status = 'pending'
               AND source_stop.sequence_number <= v_leg.leg_start
               AND destination_stop.sequence_number > v_leg.leg_start
               AND (
@@ -625,7 +681,7 @@ $$;
 
 
 -- =========================================================
--- 12. COMPLETE TRIP READINESS VALIDATION
+-- 13. COMPLETE TRIP READINESS VALIDATION
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION validate_trip_readiness(
@@ -683,15 +739,53 @@ BEGIN
         RAISE EXCEPTION 'TRIP_ROUTE_VERSION_NOT_APPROVED';
     END IF;
 
-    IF JSONB_ARRAY_LENGTH(v_current_snapshot) < 2 THEN
-        RAISE EXCEPTION 'TRIP_ROUTE_REQUIRES_AT_LEAST_TWO_STOPS';
-    END IF;
+    PERFORM validate_trip_route_sequence(p_trip_id);
 END;
 $$;
 
 
 -- =========================================================
--- 13. ENFORCE READINESS BEFORE STATUS TRANSITION
+-- 14. ENFORCE TRIP STATUS TRANSITIONS
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION enforce_trip_status_transition()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
+        RETURN NEW;
+    END IF;
+
+    IF OLD.status = 'planned'
+       AND NEW.status IN ('ready', 'cancelled') THEN
+        RETURN NEW;
+    END IF;
+
+    IF OLD.status = 'ready'
+       AND NEW.status IN ('planned', 'in_transit', 'cancelled') THEN
+        RETURN NEW;
+    END IF;
+
+    IF OLD.status = 'in_transit'
+       AND NEW.status IN ('delivered', 'cancelled') THEN
+        RETURN NEW;
+    END IF;
+
+    RAISE EXCEPTION 'INVALID_TRIP_STATUS_TRANSITION';
+END;
+$$;
+
+
+CREATE TRIGGER trg_trip_status_transition_guard
+BEFORE UPDATE OF status
+ON trips
+FOR EACH ROW
+EXECUTE FUNCTION enforce_trip_status_transition();
+
+
+-- =========================================================
+-- 15. ENFORCE READINESS BEFORE STATUS TRANSITION
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION enforce_trip_readiness()
@@ -716,3 +810,6 @@ BEFORE UPDATE OF status
 ON trips
 FOR EACH ROW
 EXECUTE FUNCTION enforce_trip_readiness();
+
+
+COMMIT;
