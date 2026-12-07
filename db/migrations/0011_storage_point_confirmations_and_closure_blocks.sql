@@ -1,5 +1,16 @@
 -- =========================================================
--- 1. STORAGE POINT OPERATION CONFIRMATIONS
+-- 0011_storage_point_confirmations_and_closure_blocks.sql
+-- =========================================================
+-- Unavailable points require confirmation from one active,
+-- currently assigned responsible employee per physical operation.
+--
+-- Closed points receive a closure inventory snapshot. Partial
+-- releases require an inspection and an immutable movement record.
+-- =========================================================
+
+
+-- =========================================================
+-- 1. PHYSICAL OPERATION CONFIRMATIONS
 -- =========================================================
 
 CREATE TABLE storage_point_operation_confirmations (
@@ -28,11 +39,15 @@ CREATE TABLE storage_point_operation_confirmations (
             operation_type,
             operation_key,
             confirmed_by
-        )
+        ),
+
+    CONSTRAINT storage_point_confirmation_comment_valid
+        CHECK (comment IS NULL OR BTRIM(comment) <> '')
 );
 
 CREATE INDEX idx_storage_point_confirmations_operation
     ON storage_point_operation_confirmations (
+        storage_point_id,
         operation_type,
         operation_key
     );
@@ -45,7 +60,7 @@ CREATE INDEX idx_storage_point_confirmations_employee
 
 
 -- =========================================================
--- 2. VALIDATE STORAGE POINT OPERATION CONFIRMATION
+-- 2. VALIDATE CONFIRMATION
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION validate_storage_point_operation_confirmation()
@@ -53,11 +68,11 @@ RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_storage_point_status TEXT;
+    v_status TEXT;
     v_is_responsible BOOLEAN;
 BEGIN
     SELECT status
-    INTO v_storage_point_status
+    INTO v_status
     FROM storage_points
     WHERE id = NEW.storage_point_id
     FOR KEY SHARE;
@@ -66,7 +81,7 @@ BEGIN
         RAISE EXCEPTION 'STORAGE_POINT_NOT_FOUND';
     END IF;
 
-    IF v_storage_point_status <> 'unavailable' THEN
+    IF v_status <> 'unavailable' THEN
         RAISE EXCEPTION 'CONFIRMATION_NOT_REQUIRED_FOR_STORAGE_POINT_STATUS';
     END IF;
 
@@ -74,7 +89,7 @@ BEGIN
         SELECT 1
         FROM storage_point_responsibles spr
         JOIN employees e
-            ON e.id = spr.employee_id
+          ON e.id = spr.employee_id
         WHERE spr.storage_point_id = NEW.storage_point_id
           AND spr.employee_id = NEW.confirmed_by
           AND spr.valid_from <= CURRENT_DATE
@@ -101,7 +116,7 @@ EXECUTE FUNCTION validate_storage_point_operation_confirmation();
 
 
 -- =========================================================
--- 3. VERIFY ALL ACTIVE RESPONSIBLE PERSONS CONFIRMED
+-- 3. ASSERT PHYSICAL OPERATION AUTHORIZATION
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION assert_storage_point_operation_confirmed(
@@ -114,8 +129,7 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
     v_status TEXT;
-    v_responsible_count INTEGER;
-    v_confirmation_count INTEGER;
+    v_confirmation_exists BOOLEAN;
 BEGIN
     IF p_storage_point_id IS NULL
        OR p_operation_type IS NULL
@@ -124,6 +138,7 @@ BEGIN
         RAISE EXCEPTION 'INVALID_STORAGE_POINT_CONFIRMATION_REFERENCE';
     END IF;
 
+    -- Lock the point before checking its status and confirmation.
     SELECT status
     INTO v_status
     FROM storage_points
@@ -138,47 +153,34 @@ BEGIN
         RAISE EXCEPTION 'STORAGE_POINT_CLOSED';
     END IF;
 
+    -- Normal active points do not require an extra confirmation.
     IF v_status <> 'unavailable' THEN
         RETURN;
     END IF;
 
-    SELECT COUNT(*)
-    INTO v_responsible_count
-    FROM storage_point_responsibles spr
-    JOIN employees e
-        ON e.id = spr.employee_id
-    WHERE spr.storage_point_id = p_storage_point_id
-      AND spr.valid_from <= CURRENT_DATE
-      AND (
-          spr.valid_until IS NULL
-          OR spr.valid_until >= CURRENT_DATE
-      )
-      AND e.is_active = TRUE;
+    -- Exactly one valid confirmation is sufficient.
+    SELECT EXISTS (
+        SELECT 1
+        FROM storage_point_operation_confirmations c
+        JOIN storage_point_responsibles spr
+          ON spr.storage_point_id = c.storage_point_id
+         AND spr.employee_id = c.confirmed_by
+        JOIN employees e
+          ON e.id = spr.employee_id
+        WHERE c.storage_point_id = p_storage_point_id
+          AND c.operation_type = p_operation_type
+          AND c.operation_key = p_operation_key
+          AND spr.valid_from <= CURRENT_DATE
+          AND (
+              spr.valid_until IS NULL
+              OR spr.valid_until >= CURRENT_DATE
+          )
+          AND e.is_active = TRUE
+    )
+    INTO v_confirmation_exists;
 
-    IF v_responsible_count = 0 THEN
-        RAISE EXCEPTION 'NO_ACTIVE_STORAGE_POINT_RESPONSIBLES';
-    END IF;
-
-    SELECT COUNT(DISTINCT c.confirmed_by)
-    INTO v_confirmation_count
-    FROM storage_point_operation_confirmations c
-    JOIN storage_point_responsibles spr
-        ON spr.storage_point_id = c.storage_point_id
-       AND spr.employee_id = c.confirmed_by
-    JOIN employees e
-        ON e.id = spr.employee_id
-    WHERE c.storage_point_id = p_storage_point_id
-      AND c.operation_type = p_operation_type
-      AND c.operation_key = p_operation_key
-      AND spr.valid_from <= CURRENT_DATE
-      AND (
-          spr.valid_until IS NULL
-          OR spr.valid_until >= CURRENT_DATE
-      )
-      AND e.is_active = TRUE;
-
-    IF v_confirmation_count <> v_responsible_count THEN
-        RAISE EXCEPTION 'ALL_STORAGE_POINT_RESPONSIBLES_MUST_CONFIRM';
+    IF NOT v_confirmation_exists THEN
+        RAISE EXCEPTION 'ACTIVE_STORAGE_POINT_RESPONSIBLE_CONFIRMATION_REQUIRED';
     END IF;
 END;
 $$;
@@ -195,7 +197,7 @@ EXECUTE FUNCTION prevent_history_mutation();
 
 
 -- =========================================================
--- 5. STORAGE POINT CLOSURE CYCLES
+-- 5. STORAGE POINT CLOSURES
 -- =========================================================
 
 CREATE TABLE storage_point_closures (
@@ -294,7 +296,7 @@ CREATE INDEX idx_storage_point_closure_blocks_inventory
 
 
 -- =========================================================
--- 7. CLOSURE INVENTORY INSPECTIONS
+-- 7. CLOSURE INSPECTIONS
 -- =========================================================
 
 CREATE TABLE storage_point_closure_inspections (
@@ -319,7 +321,10 @@ CREATE TABLE storage_point_closure_inspections (
             inspected_quantity >= 0
             AND suitable_quantity >= 0
             AND suitable_quantity <= inspected_quantity
-        )
+        ),
+
+    CONSTRAINT closure_inspection_comment_valid
+        CHECK (comment IS NULL OR BTRIM(comment) <> '')
 );
 
 CREATE INDEX idx_storage_point_closure_inspections_block
@@ -352,6 +357,7 @@ CREATE TABLE storage_point_closure_block_movements (
     operation_key UUID NOT NULL,
 
     reference_type TEXT,
+
     reference_id UUID,
 
     reason_code TEXT NOT NULL
@@ -408,21 +414,31 @@ RETURNS UUID
 LANGUAGE plpgsql
 AS $$
 DECLARE
-    v_storage_point RECORD;
+    v_status TEXT;
     v_closure_id UUID;
     v_inventory RECORD;
+    v_block_id UUID;
 BEGIN
     IF p_storage_point_id IS NULL OR p_user_id IS NULL THEN
         RAISE EXCEPTION 'INVALID_CLOSURE_ARGUMENTS';
     END IF;
 
-    PERFORM 1
+    IF p_closure_reason IS NOT NULL
+       AND BTRIM(p_closure_reason) = '' THEN
+        RAISE EXCEPTION 'INVALID_CLOSURE_REASON';
+    END IF;
+
+    SELECT status
+    INTO v_status
     FROM storage_points
     WHERE id = p_storage_point_id
-      AND status = 'closed'
     FOR UPDATE;
 
     IF NOT FOUND THEN
+        RAISE EXCEPTION 'STORAGE_POINT_NOT_FOUND';
+    END IF;
+
+    IF v_status <> 'closed' THEN
         RAISE EXCEPTION 'STORAGE_POINT_MUST_BE_CLOSED';
     END IF;
 
@@ -447,11 +463,12 @@ BEGIN
     )
     RETURNING id INTO v_closure_id;
 
+    -- Point is already locked. Inventory rows are locked in stable order.
     FOR v_inventory IN
-        SELECT *
-        FROM inventory
-        WHERE storage_point_id = p_storage_point_id
-        ORDER BY id
+        SELECT i.id, i.product_id, i.quantity
+        FROM inventory i
+        WHERE i.storage_point_id = p_storage_point_id
+        ORDER BY i.id
         FOR UPDATE
     LOOP
         INSERT INTO storage_point_closure_blocks (
@@ -467,7 +484,8 @@ BEGIN
             v_inventory.product_id,
             v_inventory.quantity,
             0
-        );
+        )
+        RETURNING id INTO v_block_id;
 
         INSERT INTO storage_point_closure_block_movements (
             closure_block_id,
@@ -477,16 +495,14 @@ BEGIN
             reason_code,
             created_by
         )
-        SELECT
-            cb.id,
+        VALUES (
+            v_block_id,
             'block',
-            cb.initial_quantity,
+            v_inventory.quantity,
             gen_random_uuid(),
             'storage_point_closed',
             p_user_id
-        FROM storage_point_closure_blocks cb
-        WHERE cb.closure_id = v_closure_id
-          AND cb.inventory_id = v_inventory.id;
+        );
     END LOOP;
 
     RETURN v_closure_id;
@@ -510,9 +526,8 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
     v_block RECORD;
-    v_storage_point_id UUID;
-    v_inspection_id UUID;
     v_is_responsible BOOLEAN;
+    v_inspection_id UUID;
 BEGIN
     IF p_inspected_quantity IS NULL
        OR p_suitable_quantity IS NULL
@@ -526,6 +541,32 @@ BEGIN
         RAISE EXCEPTION 'INSPECTOR_REQUIRED';
     END IF;
 
+    IF p_comment IS NOT NULL AND BTRIM(p_comment) = '' THEN
+        RAISE EXCEPTION 'INVALID_INSPECTION_COMMENT';
+    END IF;
+
+    -- Resolve point and inventory before locking the closure block.
+    SELECT sc.storage_point_id, cb.inventory_id
+    INTO v_block
+    FROM storage_point_closure_blocks cb
+    JOIN storage_point_closures sc
+      ON sc.id = cb.closure_id
+    WHERE cb.id = p_closure_block_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'CLOSURE_BLOCK_NOT_FOUND';
+    END IF;
+
+    PERFORM 1
+    FROM storage_points
+    WHERE id = v_block.storage_point_id
+    FOR UPDATE;
+
+    PERFORM 1
+    FROM inventory
+    WHERE id = v_block.inventory_id
+    FOR UPDATE;
+
     SELECT
         cb.*,
         sc.storage_point_id,
@@ -533,7 +574,7 @@ BEGIN
     INTO v_block
     FROM storage_point_closure_blocks cb
     JOIN storage_point_closures sc
-        ON sc.id = cb.closure_id
+      ON sc.id = cb.closure_id
     WHERE cb.id = p_closure_block_id
     FOR UPDATE OF cb, sc;
 
@@ -553,7 +594,7 @@ BEGIN
         SELECT 1
         FROM storage_point_responsibles spr
         JOIN employees e
-            ON e.id = spr.employee_id
+          ON e.id = spr.employee_id
         WHERE spr.storage_point_id = v_block.storage_point_id
           AND spr.employee_id = p_employee_id
           AND spr.valid_from <= CURRENT_DATE
@@ -606,10 +647,11 @@ RETURNS UUID
 LANGUAGE plpgsql
 AS $$
 DECLARE
+    v_point_id UUID;
+    v_inventory_id UUID;
     v_block RECORD;
     v_inspection RECORD;
     v_existing RECORD;
-
     v_released_from_inspection INTEGER;
     v_remaining_block_quantity INTEGER;
     v_movement_id UUID;
@@ -649,13 +691,36 @@ BEGIN
         RETURN v_existing.id;
     END IF;
 
+    -- Discover lock targets without locking child rows first.
+    SELECT sc.storage_point_id, cb.inventory_id
+    INTO v_point_id, v_inventory_id
+    FROM storage_point_closure_blocks cb
+    JOIN storage_point_closures sc
+      ON sc.id = cb.closure_id
+    WHERE cb.id = p_closure_block_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'CLOSURE_BLOCK_NOT_FOUND';
+    END IF;
+
+    -- Canonical local order: point -> inventory -> closure records.
+    PERFORM 1
+    FROM storage_points
+    WHERE id = v_point_id
+    FOR UPDATE;
+
+    PERFORM 1
+    FROM inventory
+    WHERE id = v_inventory_id
+    FOR UPDATE;
+
     SELECT
         cb.*,
         sc.reopened_at
     INTO v_block
     FROM storage_point_closure_blocks cb
     JOIN storage_point_closures sc
-        ON sc.id = cb.closure_id
+      ON sc.id = cb.closure_id
     WHERE cb.id = p_closure_block_id
     FOR UPDATE OF cb, sc;
 
@@ -675,6 +740,25 @@ BEGIN
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'CLOSURE_INSPECTION_NOT_FOUND';
+    END IF;
+
+    -- The inspection itself must have been made by an active,
+    -- currently assigned responsible employee.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM storage_point_responsibles spr
+        JOIN employees e
+          ON e.id = spr.employee_id
+        WHERE spr.storage_point_id = v_point_id
+          AND spr.employee_id = v_inspection.inspected_by
+          AND spr.valid_from <= CURRENT_DATE
+          AND (
+              spr.valid_until IS NULL
+              OR spr.valid_until >= CURRENT_DATE
+          )
+          AND e.is_active = TRUE
+    ) THEN
+        RAISE EXCEPTION 'INSPECTION_RESPONSIBLE_NO_LONGER_ACTIVE';
     END IF;
 
     SELECT COALESCE(SUM(quantity), 0)
