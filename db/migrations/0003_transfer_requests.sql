@@ -370,6 +370,13 @@ CREATE INDEX idx_transfer_request_urgent_approvals_request
         decided_at DESC
     );
 
+-- Each user can decide urgent priority only once per request.
+CREATE UNIQUE INDEX uq_transfer_request_urgent_approval_user
+    ON transfer_request_urgent_approvals(
+        transfer_request_id,
+        decided_by
+    );
+
 
 -- =========================================================
 -- 9. LINK INVENTORY RESERVATIONS TO REQUEST SOURCES
