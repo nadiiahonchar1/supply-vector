@@ -36,23 +36,31 @@ RETURNS UUID
 LANGUAGE plpgsql
 AS $$
 DECLARE
+    v_shipment_ref RECORD;
+    v_request RECORD;
+    v_request_item RECORD;
+    v_source RECORD;
+    v_trip RECORD;
     v_item RECORD;
+    v_return_point RECORD;
     v_inventory RECORD;
     v_existing RECORD;
-    v_return_point RECORD;
 
-    v_loaded_quantity INTEGER;
-    v_resolved_quantity INTEGER;
-    v_remaining_quantity INTEGER;
+    v_loaded_quantity BIGINT;
+    v_unloaded_quantity BIGINT;
+    v_resolved_quantity BIGINT;
+    v_remaining_quantity BIGINT;
 
     v_quantity_before INTEGER;
     v_block_id UUID;
 BEGIN
     -- -----------------------------------------------------
-    -- Basic validation
+    -- 1. Basic validation
     -- -----------------------------------------------------
 
-    IF p_quantity IS NULL OR p_quantity <= 0 THEN
+    IF p_shipment_item_id IS NULL
+       OR p_quantity IS NULL
+       OR p_quantity <= 0 THEN
         RAISE EXCEPTION 'INVALID_QUANTITY';
     END IF;
 
@@ -64,11 +72,25 @@ BEGIN
         RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
     END IF;
 
-    IF p_reason_code IS NULL OR BTRIM(p_reason_code) = '' THEN
+    IF p_reason_code IS NULL
+       OR BTRIM(p_reason_code) = '' THEN
         RAISE EXCEPTION 'CARGO_RESOLUTION_REASON_REQUIRED';
     END IF;
 
-    IF p_operation_type NOT IN ('return', 'loss', 'writeoff') THEN
+    IF LENGTH(p_reason_code) > 100 THEN
+        RAISE EXCEPTION 'REASON_CODE_TOO_LONG';
+    END IF;
+
+    IF p_comment IS NOT NULL
+       AND LENGTH(p_comment) > 2000 THEN
+        RAISE EXCEPTION 'COMMENT_TOO_LONG';
+    END IF;
+
+    IF p_operation_type NOT IN (
+        'return',
+        'loss',
+        'writeoff'
+    ) THEN
         RAISE EXCEPTION 'INVALID_CARGO_RESOLUTION_TYPE';
     END IF;
 
@@ -77,7 +99,10 @@ BEGIN
             RAISE EXCEPTION 'RETURN_STORAGE_POINT_REQUIRED';
         END IF;
 
-        IF p_return_disposition NOT IN ('available', 'blocked') THEN
+        IF p_return_disposition NOT IN (
+            'available',
+            'blocked'
+        ) THEN
             RAISE EXCEPTION 'INVALID_RETURN_DISPOSITION';
         END IF;
     ELSE
@@ -95,6 +120,10 @@ BEGIN
            OR BTRIM(p_accounting_act_number) = '' THEN
             RAISE EXCEPTION 'WRITEOFF_ACCOUNTING_ACT_REQUIRED';
         END IF;
+
+        IF LENGTH(p_accounting_act_number) > 100 THEN
+            RAISE EXCEPTION 'ACCOUNTING_ACT_NUMBER_TOO_LONG';
+        END IF;
     ELSE
         IF p_accounting_act_number IS NOT NULL THEN
             RAISE EXCEPTION 'ACCOUNTING_ACT_NOT_ALLOWED';
@@ -103,7 +132,7 @@ BEGIN
 
 
     -- -----------------------------------------------------
-    -- Idempotency
+    -- 2. Idempotency
     -- -----------------------------------------------------
 
     PERFORM pg_advisory_xact_lock(
@@ -140,7 +169,7 @@ BEGIN
 
 
     -- -----------------------------------------------------
-    -- Validate actor
+    -- 3. Validate actor
     -- -----------------------------------------------------
 
     IF NOT EXISTS (
@@ -158,7 +187,140 @@ BEGIN
 
 
     -- -----------------------------------------------------
-    -- Lock shipment item and shipment
+    -- 4. Discover request, source and trip identifiers
+    --    without acquiring row locks
+    -- -----------------------------------------------------
+
+    SELECT
+        si.id,
+        si.shipment_id,
+        si.transfer_request_source_id,
+        si.product_id,
+        si.planned_quantity,
+        trs.transfer_request_id,
+        trs.transfer_request_item_id,
+        trs.source_storage_point_id,
+        s.trip_id,
+        s.source_storage_point_id,
+        s.destination_storage_point_id
+    INTO v_shipment_ref
+    FROM shipment_items si
+    JOIN shipments s
+        ON s.id = si.shipment_id
+    JOIN transfer_request_sources trs
+        ON trs.id = si.transfer_request_source_id
+    WHERE si.id = p_shipment_item_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'SHIPMENT_ITEM_NOT_FOUND';
+    END IF;
+
+
+    -- -----------------------------------------------------
+    -- 5. Lock transfer request
+    -- -----------------------------------------------------
+
+    SELECT
+        tr.id,
+        tr.status,
+        tr.destination_storage_point_id
+    INTO v_request
+    FROM transfer_requests tr
+    WHERE tr.id = v_shipment_ref.transfer_request_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_FOUND';
+    END IF;
+
+    IF v_request.status NOT IN (
+        'approved',
+        'in_progress'
+    ) THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_EXECUTABLE';
+    END IF;
+
+
+    -- -----------------------------------------------------
+    -- 6. Lock request item
+    -- -----------------------------------------------------
+
+    SELECT
+        tri.id,
+        tri.transfer_request_id,
+        tri.product_id
+    INTO v_request_item
+    FROM transfer_request_items tri
+    WHERE tri.id = v_shipment_ref.transfer_request_item_id
+      AND tri.transfer_request_id = v_request.id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_ITEM_NOT_FOUND';
+    END IF;
+
+
+    -- -----------------------------------------------------
+    -- 7. Lock source allocation
+    -- -----------------------------------------------------
+
+    SELECT
+        trs.id,
+        trs.transfer_request_id,
+        trs.transfer_request_item_id,
+        trs.source_storage_point_id
+    INTO v_source
+    FROM transfer_request_sources trs
+    WHERE trs.id = v_shipment_ref.transfer_request_source_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_NOT_FOUND';
+    END IF;
+
+    IF v_source.transfer_request_id
+       IS DISTINCT FROM v_request.id
+       OR v_source.transfer_request_item_id
+       IS DISTINCT FROM v_request_item.id THEN
+        RAISE EXCEPTION 'SHIPMENT_REQUEST_SOURCE_MISMATCH';
+    END IF;
+
+    IF v_source.source_storage_point_id
+       IS DISTINCT FROM v_shipment_ref.source_storage_point_id THEN
+        RAISE EXCEPTION 'SHIPMENT_SOURCE_MISMATCH';
+    END IF;
+
+    IF v_request_item.product_id
+       IS DISTINCT FROM v_shipment_ref.product_id THEN
+        RAISE EXCEPTION 'SHIPMENT_PRODUCT_MISMATCH';
+    END IF;
+
+
+    -- -----------------------------------------------------
+    -- 8. Lock trip before shipment
+    -- -----------------------------------------------------
+
+    IF v_shipment_ref.trip_id IS NULL THEN
+        RAISE EXCEPTION 'SHIPMENT_TRIP_REQUIRED';
+    END IF;
+
+    SELECT *
+    INTO v_trip
+    FROM trips
+    WHERE id = v_shipment_ref.trip_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRIP_NOT_FOUND';
+    END IF;
+
+    IF v_trip.status <> 'in_transit' THEN
+        RAISE EXCEPTION 'TRIP_NOT_IN_TRANSIT';
+    END IF;
+
+
+    -- -----------------------------------------------------
+    -- 9. Lock shipment and shipment item
     -- -----------------------------------------------------
 
     SELECT
@@ -166,6 +328,7 @@ BEGIN
         si.shipment_id,
         si.product_id,
         si.planned_quantity,
+        si.transfer_request_source_id,
         s.status AS shipment_status,
         s.source_storage_point_id,
         s.destination_storage_point_id,
@@ -175,19 +338,33 @@ BEGIN
     JOIN shipments s
         ON s.id = si.shipment_id
     WHERE si.id = p_shipment_item_id
-    FOR UPDATE OF si, s;
+    FOR UPDATE OF s, si;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'SHIPMENT_ITEM_NOT_FOUND';
+    END IF;
+
+    IF v_item.trip_id IS DISTINCT FROM v_trip.id THEN
+        RAISE EXCEPTION 'SHIPMENT_TRIP_CHANGED';
     END IF;
 
     IF v_item.shipment_status <> 'in_transit' THEN
         RAISE EXCEPTION 'SHIPMENT_NOT_IN_TRANSIT';
     END IF;
 
+    IF v_item.source_storage_point_id
+       IS DISTINCT FROM v_source.source_storage_point_id THEN
+        RAISE EXCEPTION 'SHIPMENT_SOURCE_MISMATCH';
+    END IF;
+
+    IF v_item.destination_storage_point_id
+       IS DISTINCT FROM v_request.destination_storage_point_id THEN
+        RAISE EXCEPTION 'SHIPMENT_DESTINATION_MISMATCH';
+    END IF;
+
 
     -- -----------------------------------------------------
-    -- Calculate unresolved physical cargo
+    -- 10. Calculate unresolved cargo
     -- -----------------------------------------------------
 
     SELECT
@@ -196,7 +373,13 @@ BEGIN
                 WHERE operation_type = 'load'
             ),
             0
-        ),
+        )::BIGINT,
+        COALESCE(
+            SUM(quantity) FILTER (
+                WHERE operation_type = 'unload_before_departure'
+            ),
+            0
+        )::BIGINT,
         COALESCE(
             SUM(quantity) FILTER (
                 WHERE operation_type IN (
@@ -207,15 +390,18 @@ BEGIN
                 )
             ),
             0
-        )
+        )::BIGINT
     INTO
         v_loaded_quantity,
+        v_unloaded_quantity,
         v_resolved_quantity
     FROM shipment_cargo_operations
     WHERE shipment_item_id = p_shipment_item_id;
 
     v_remaining_quantity :=
-        v_loaded_quantity - v_resolved_quantity;
+        v_loaded_quantity
+        - v_unloaded_quantity
+        - v_resolved_quantity;
 
     IF v_remaining_quantity < p_quantity THEN
         RAISE EXCEPTION 'RESOLUTION_EXCEEDS_UNRESOLVED_CARGO';
@@ -223,16 +409,16 @@ BEGIN
 
 
     -- -----------------------------------------------------
-    -- Validate return storage point
+    -- 11. Validate return storage point
     -- -----------------------------------------------------
 
     IF p_operation_type = 'return' THEN
         SELECT
-            id,
-            status
+            sp.id,
+            sp.status
         INTO v_return_point
-        FROM storage_points
-        WHERE id = p_return_storage_point_id
+        FROM storage_points sp
+        WHERE sp.id = p_return_storage_point_id
         FOR UPDATE;
 
         IF NOT FOUND THEN
@@ -246,7 +432,7 @@ BEGIN
 
 
     -- -----------------------------------------------------
-    -- Process physical return
+    -- 12. Process physical return
     -- -----------------------------------------------------
 
     IF p_operation_type = 'return' THEN
@@ -270,9 +456,9 @@ BEGIN
 
         SELECT *
         INTO v_inventory
-        FROM inventory
-        WHERE storage_point_id = p_return_storage_point_id
-          AND product_id = v_item.product_id
+        FROM inventory i
+        WHERE i.storage_point_id = p_return_storage_point_id
+          AND i.product_id = v_item.product_id
         FOR UPDATE;
 
         IF NOT FOUND THEN
@@ -293,7 +479,10 @@ BEGIN
             updated_at = NOW()
         WHERE id = v_inventory.id;
 
+
+        -- Record inventory movement.
         INSERT INTO inventory_movements (
+            inventory_id,
             storage_point_id,
             product_id,
             movement_type,
@@ -306,8 +495,9 @@ BEGIN
             created_by
         )
         VALUES (
-            p_return_storage_point_id,
-            v_item.product_id,
+            v_inventory.id,
+            v_inventory.storage_point_id,
+            v_inventory.product_id,
             'shipment_return',
             p_quantity,
             v_quantity_before,
@@ -318,9 +508,9 @@ BEGIN
             p_user_id
         );
 
-        -- Damaged or otherwise unsuitable returned cargo
-        -- remains in stock but is excluded from availability.
 
+        -- Returned blocked cargo must have its own
+        -- independently traceable inventory block.
         IF p_return_disposition = 'blocked' THEN
 
             INSERT INTO inventory_blocks (
@@ -354,8 +544,8 @@ BEGIN
                 v_block_id,
                 'block',
                 p_quantity,
-                'shipment_item',
-                p_shipment_item_id,
+                'inventory_block',
+                v_block_id,
                 p_reason_code,
                 p_comment,
                 p_user_id
@@ -367,7 +557,7 @@ BEGIN
 
 
     -- -----------------------------------------------------
-    -- Record cargo resolution
+    -- 13. Record cargo resolution
     -- -----------------------------------------------------
 
     INSERT INTO shipment_cargo_operations (
@@ -397,7 +587,7 @@ BEGIN
 
 
     -- -----------------------------------------------------
-    -- Record shipment event
+    -- 14. Record shipment event
     -- -----------------------------------------------------
 
     INSERT INTO shipment_events (
@@ -422,7 +612,9 @@ BEGIN
             'accounting_act_number',
                 p_accounting_act_number,
             'operation_key',
-                p_operation_key
+                p_operation_key,
+            'performed_by',
+                p_user_id
         ),
         p_user_id
     );
