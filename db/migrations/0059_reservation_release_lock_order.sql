@@ -1,16 +1,12 @@
-
 BEGIN;
 
 -- =========================================================
 -- 1. RELEASE INVENTORY RESERVATION
 --
 -- Canonical lock order:
--- transfer request
--- -> transfer request item
--- -> transfer request source
--- -> storage point
--- -> inventory
--- -> inventory reservation
+-- request -> request item -> source
+-- -> storage point -> inventory
+-- -> reservation -> journal.
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION public.release_inventory_reservation(
@@ -29,11 +25,13 @@ DECLARE
     v_reservation RECORD;
     v_inventory RECORD;
     v_existing RECORD;
-    v_source RECORD;
+
+    v_source_id UUID;
     v_request_id UUID;
     v_item_id UUID;
     v_inventory_id UUID;
     v_storage_point_id UUID;
+
     v_remaining_reserved BIGINT;
 BEGIN
     IF p_reservation_id IS NULL
@@ -59,15 +57,16 @@ BEGIN
         hashtextextended(p_operation_key::TEXT, 0)
     );
 
-    -- Idempotency.
     SELECT *
     INTO v_existing
     FROM public.inventory_reservation_movements
     WHERE operation_key = p_operation_key;
 
     IF FOUND THEN
-        IF v_existing.movement_type <> 'release'
-           OR v_existing.quantity <> p_quantity
+        IF v_existing.movement_type
+                IS DISTINCT FROM 'release'
+           OR v_existing.quantity
+                IS DISTINCT FROM p_quantity
            OR v_existing.reference_type
                 IS DISTINCT FROM p_reference_type
            OR v_existing.reference_id
@@ -75,7 +74,7 @@ BEGIN
            OR v_existing.reservation_id
                 IS DISTINCT FROM p_reservation_id
            OR v_existing.reason
-                IS DISTINCT FROM p_reason
+                IS DISTINCT FROM BTRIM(p_reason)
            OR v_existing.created_by
                 IS DISTINCT FROM p_user_id THEN
             RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED';
@@ -84,7 +83,7 @@ BEGIN
         RETURN v_existing.reservation_id;
     END IF;
 
-    -- Discover relationships without locking child records.
+    -- Discover relationships without locking child rows.
     SELECT
         ir.inventory_id,
         ir.transfer_request_source_id,
@@ -92,7 +91,7 @@ BEGIN
         tri.transfer_request_id
     INTO
         v_inventory_id,
-        v_source.id,
+        v_source_id,
         v_item_id,
         v_request_id
     FROM public.inventory_reservations ir
@@ -106,7 +105,7 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_RESERVATION_NOT_FOUND';
     END IF;
 
-    -- 1. Transfer request.
+    -- 1. Request.
     PERFORM 1
     FROM public.transfer_requests
     WHERE id = v_request_id
@@ -116,7 +115,7 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_FOUND';
     END IF;
 
-    -- 2. Transfer request item.
+    -- 2. Request item.
     PERFORM 1
     FROM public.transfer_request_items
     WHERE id = v_item_id
@@ -128,20 +127,17 @@ BEGIN
     END IF;
 
     -- 3. Source allocation.
-    SELECT
-        trs.id,
-        trs.transfer_request_item_id
-    INTO v_source
-    FROM public.transfer_request_sources trs
-    WHERE trs.id = v_source.id
-      AND trs.transfer_request_item_id = v_item_id
+    PERFORM 1
+    FROM public.transfer_request_sources
+    WHERE id = v_source_id
+      AND transfer_request_item_id = v_item_id
     FOR UPDATE;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_NOT_FOUND';
     END IF;
 
-    -- Discover storage point.
+    -- Discover storage point without locking inventory.
     SELECT i.storage_point_id
     INTO v_storage_point_id
     FROM public.inventory i
@@ -172,7 +168,8 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_RECORD_NOT_FOUND';
     END IF;
 
-    IF v_inventory.storage_point_id <> v_storage_point_id THEN
+    IF v_inventory.storage_point_id
+       IS DISTINCT FROM v_storage_point_id THEN
         RAISE EXCEPTION 'INVENTORY_STORAGE_POINT_CHANGED';
     END IF;
 
@@ -187,8 +184,10 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_RESERVATION_NOT_FOUND';
     END IF;
 
-    IF v_reservation.inventory_id <> v_inventory.id
-       OR v_reservation.transfer_request_source_id <> v_source.id THEN
+    IF v_reservation.inventory_id
+            IS DISTINCT FROM v_inventory.id
+       OR v_reservation.transfer_request_source_id
+            IS DISTINCT FROM v_source_id THEN
         RAISE EXCEPTION 'RESERVATION_RELATIONSHIP_MISMATCH';
     END IF;
 
@@ -244,11 +243,236 @@ $$;
 
 
 -- =========================================================
--- 2. CANCEL CLOSURE SALVAGE REQUEST
+-- 2. PRESERVE THE ORIGINAL PARTIAL CANCELLATION IMPLEMENTATION
+--
+-- The original implementation is retained as an internal
+-- function. The public wrapper below acquires all required
+-- locks before the original implementation can lock
+-- reservation rows.
+-- =========================================================
+
+ALTER FUNCTION public.cancel_transfer_request_quantity(
+    UUID,
+    INTEGER,
+    JSONB,
+    UUID,
+    UUID,
+    TEXT
+)
+RENAME TO cancel_transfer_request_quantity_unchecked;
+
+
+REVOKE ALL ON FUNCTION
+public.cancel_transfer_request_quantity_unchecked(
+    UUID,
+    INTEGER,
+    JSONB,
+    UUID,
+    UUID,
+    TEXT
+)
+FROM PUBLIC;
+
+
+-- =========================================================
+-- 3. SAFE PARTIAL CANCELLATION WRAPPER
+--
+-- Lock order:
+-- request -> item -> sources
+-- -> all storage points -> all inventory rows
+-- -> reservation rows -> journals.
+--
+-- The unchecked implementation retains the original
+-- cancellation validation, allocation and history logic.
+-- =========================================================
+
+CREATE FUNCTION public.cancel_transfer_request_quantity(
+    p_transfer_request_item_id UUID,
+    p_quantity INTEGER,
+    p_reservation_releases JSONB,
+    p_user_id UUID,
+    p_operation_key UUID,
+    p_reason TEXT
+)
+RETURNS UUID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_entry JSONB;
+    v_request_id UUID;
+    v_id UUID;
+    v_existing RECORD;
+BEGIN
+    IF p_transfer_request_item_id IS NULL
+       OR p_user_id IS NULL
+       OR p_operation_key IS NULL THEN
+        RAISE EXCEPTION 'REQUIRED_ARGUMENT_MISSING';
+    END IF;
+
+    IF p_quantity IS NULL OR p_quantity <= 0 THEN
+        RAISE EXCEPTION 'INVALID_QUANTITY';
+    END IF;
+
+    IF p_reservation_releases IS NULL
+       OR jsonb_typeof(p_reservation_releases) <> 'array' THEN
+        RAISE EXCEPTION 'INVALID_RESERVATION_RELEASE_LIST';
+    END IF;
+
+    IF NULLIF(BTRIM(p_reason), '') IS NULL
+       OR LENGTH(BTRIM(p_reason)) > 2000 THEN
+        RAISE EXCEPTION 'CANCELLATION_REASON_REQUIRED';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(
+        hashtextextended(p_operation_key::TEXT, 0)
+    );
+
+    -- Validate the complete release payload before casting.
+    FOR v_entry IN
+        SELECT value
+        FROM jsonb_array_elements(p_reservation_releases)
+    LOOP
+        IF jsonb_typeof(v_entry) <> 'object' THEN
+            RAISE EXCEPTION 'INVALID_RESERVATION_RELEASE_ENTRY';
+        END IF;
+
+        IF jsonb_typeof(v_entry->'reservation_id') <> 'string'
+           OR (v_entry->>'reservation_id') !~
+              '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN
+            RAISE EXCEPTION 'INVALID_RESERVATION_ID';
+        END IF;
+
+        IF jsonb_typeof(v_entry->'quantity') <> 'number'
+           OR (v_entry->>'quantity') !~ '^[1-9][0-9]*$'
+           OR (v_entry->>'quantity')::NUMERIC > 2147483647 THEN
+            RAISE EXCEPTION 'INVALID_RESERVATION_RELEASE_QUANTITY';
+        END IF;
+    END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(p_reservation_releases) AS entry
+        GROUP BY (entry->>'reservation_id')::UUID
+        HAVING COUNT(*) > 1
+    ) THEN
+        RAISE EXCEPTION 'DUPLICATE_RESERVATION_RELEASE';
+    END IF;
+
+    -- Resolve request without acquiring a child-row lock.
+    SELECT tri.transfer_request_id
+    INTO v_request_id
+    FROM public.transfer_request_items tri
+    WHERE tri.id = p_transfer_request_item_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_ITEM_NOT_FOUND';
+    END IF;
+
+    -- 1. Request.
+    PERFORM 1
+    FROM public.transfer_requests
+    WHERE id = v_request_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_FOUND';
+    END IF;
+
+    -- 2. Request item.
+    PERFORM 1
+    FROM public.transfer_request_items
+    WHERE id = p_transfer_request_item_id
+      AND transfer_request_id = v_request_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_ITEM_NOT_FOUND';
+    END IF;
+
+    -- 3. All source allocations for the item.
+    PERFORM trs.id
+    FROM public.transfer_request_sources trs
+    WHERE trs.transfer_request_item_id = p_transfer_request_item_id
+    ORDER BY trs.id
+    FOR UPDATE OF trs;
+
+    -- Every selected reservation must belong to this item.
+    IF EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(p_reservation_releases) AS entry
+        LEFT JOIN public.inventory_reservations ir
+            ON ir.id = (entry->>'reservation_id')::UUID
+        LEFT JOIN public.transfer_request_sources trs
+            ON trs.id = ir.transfer_request_source_id
+        WHERE ir.id IS NULL
+           OR trs.id IS NULL
+           OR trs.transfer_request_item_id
+                IS DISTINCT FROM p_transfer_request_item_id
+    ) THEN
+        RAISE EXCEPTION 'RESERVATION_SOURCE_MISMATCH';
+    END IF;
+
+    -- 4. Lock all affected storage points in UUID order.
+    FOR v_id IN
+        SELECT DISTINCT i.storage_point_id
+        FROM jsonb_array_elements(p_reservation_releases) AS entry
+        JOIN public.inventory_reservations ir
+            ON ir.id = (entry->>'reservation_id')::UUID
+        JOIN public.inventory i
+            ON i.id = ir.inventory_id
+        ORDER BY i.storage_point_id
+    LOOP
+        PERFORM 1
+        FROM public.storage_points
+        WHERE id = v_id
+        FOR UPDATE;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'STORAGE_POINT_NOT_FOUND';
+        END IF;
+    END LOOP;
+
+    -- 5. Lock all affected inventory rows in UUID order.
+    FOR v_id IN
+        SELECT DISTINCT ir.inventory_id
+        FROM jsonb_array_elements(p_reservation_releases) AS entry
+        JOIN public.inventory_reservations ir
+            ON ir.id = (entry->>'reservation_id')::UUID
+        ORDER BY ir.inventory_id
+    LOOP
+        PERFORM 1
+        FROM public.inventory
+        WHERE id = v_id
+        FOR UPDATE;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'INVENTORY_RECORD_NOT_FOUND';
+        END IF;
+    END LOOP;
+
+    -- Reservation rows are locked only inside the original
+    -- implementation, after points and inventory are held.
+    RETURN public.cancel_transfer_request_quantity_unchecked(
+        p_transfer_request_item_id,
+        p_quantity,
+        p_reservation_releases,
+        p_user_id,
+        p_operation_key,
+        p_reason
+    );
+END;
+$$;
+
+
+-- =========================================================
+-- 4. CANCEL CLOSURE SALVAGE REQUEST
 --
 -- Preserve received quantities.
 -- Cancel only the remaining unreceived quantity.
 -- Unresolved cargo prevents cancellation.
+--
+-- All affected points and inventory rows are locked globally
+-- before processing individual request items.
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION public.cancel_closure_salvage_request(
@@ -263,12 +487,15 @@ DECLARE
     v_request RECORD;
     v_item RECORD;
     v_balance RECORD;
+
     v_reservation_payload JSONB;
 
     v_cancel_quantity BIGINT;
     v_operation_key UUID;
     v_old_status TEXT;
     v_new_status TEXT;
+
+    v_id UUID;
 BEGIN
     IF p_transfer_request_id IS NULL
        OR p_user_id IS NULL THEN
@@ -284,7 +511,7 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_APPROVAL_FORBIDDEN';
     END IF;
 
-    -- 1. Lock request.
+    -- 1. Request.
     SELECT
         id,
         request_type,
@@ -313,14 +540,14 @@ BEGIN
             'REQUEST_CREATOR_CANNOT_CANCEL_OWN_REQUEST';
     END IF;
 
-    -- 2. Lock all request items in deterministic order.
+    -- 2. Request items in deterministic order.
     PERFORM tri.id
     FROM public.transfer_request_items tri
     WHERE tri.transfer_request_id = p_transfer_request_id
     ORDER BY tri.id
     FOR UPDATE OF tri;
 
-    -- 3. Lock all source allocations in deterministic order.
+    -- 3. Source allocations in deterministic order.
     PERFORM trs.id
     FROM public.transfer_request_sources trs
     JOIN public.transfer_request_items tri
@@ -328,6 +555,56 @@ BEGIN
     WHERE tri.transfer_request_id = p_transfer_request_id
     ORDER BY trs.id
     FOR UPDATE OF trs;
+
+    -- 4. Lock every affected storage point globally.
+    FOR v_id IN
+        SELECT DISTINCT i.storage_point_id
+        FROM public.inventory_reservations ir
+        JOIN public.transfer_request_sources trs
+            ON trs.id = ir.transfer_request_source_id
+        JOIN public.transfer_request_items tri
+            ON tri.id = trs.transfer_request_item_id
+        JOIN public.inventory i
+            ON i.id = ir.inventory_id
+        WHERE tri.transfer_request_id = p_transfer_request_id
+          AND ir.reserved_quantity::BIGINT
+              > ir.consumed_quantity::BIGINT
+                + ir.released_quantity::BIGINT
+        ORDER BY i.storage_point_id
+    LOOP
+        PERFORM 1
+        FROM public.storage_points
+        WHERE id = v_id
+        FOR UPDATE;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'STORAGE_POINT_NOT_FOUND';
+        END IF;
+    END LOOP;
+
+    -- 5. Lock every affected inventory row globally.
+    FOR v_id IN
+        SELECT DISTINCT ir.inventory_id
+        FROM public.inventory_reservations ir
+        JOIN public.transfer_request_sources trs
+            ON trs.id = ir.transfer_request_source_id
+        JOIN public.transfer_request_items tri
+            ON tri.id = trs.transfer_request_item_id
+        WHERE tri.transfer_request_id = p_transfer_request_id
+          AND ir.reserved_quantity::BIGINT
+              > ir.consumed_quantity::BIGINT
+                + ir.released_quantity::BIGINT
+        ORDER BY ir.inventory_id
+    LOOP
+        PERFORM 1
+        FROM public.inventory
+        WHERE id = v_id
+        FOR UPDATE;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'INVENTORY_RECORD_NOT_FOUND';
+        END IF;
+    END LOOP;
 
     -- No unresolved cargo may remain.
     IF EXISTS (
@@ -356,7 +633,7 @@ BEGIN
         p_user_id
     );
 
-    -- Cancel only remaining unreceived quantity.
+    -- Cancel only the remaining unreceived quantity.
     FOR v_item IN
         SELECT
             tri.id,
@@ -394,7 +671,6 @@ BEGIN
             CONTINUE;
         END IF;
 
-        -- Include only active reservation balances.
         SELECT COALESCE(
             jsonb_agg(
                 jsonb_build_object(
@@ -421,8 +697,6 @@ BEGIN
 
         v_operation_key := gen_random_uuid();
 
-        -- This function records cancellation attribution,
-        -- releases selected reservations and writes immutable history.
         PERFORM public.cancel_transfer_request_quantity(
             v_item.id,
             v_cancel_quantity::INTEGER,
@@ -433,7 +707,7 @@ BEGIN
         );
     END LOOP;
 
-    -- Prevent any further use of these source allocations.
+    -- Prevent further use of these source allocations.
     UPDATE public.transfer_request_sources trs
     SET
         is_active = FALSE,
@@ -445,9 +719,8 @@ BEGIN
 
     v_old_status := v_request.status;
 
-    -- Recalculate status instead of forcing "cancelled".
-    -- If some quantity was already received, the request is
-    -- partially fulfilled.
+    -- Recalculate instead of forcing "cancelled".
+    -- Already received quantities remain fulfilled.
     PERFORM public.recalculate_transfer_request_status(
         p_transfer_request_id
     );
@@ -486,7 +759,7 @@ $$;
 
 
 -- =========================================================
--- 3. VERIFY REQUIRED OBJECTS
+-- 5. VERIFY REQUIRED FUNCTIONS AND TABLES
 -- =========================================================
 
 DO $$
@@ -499,17 +772,24 @@ BEGIN
     END IF;
 
     IF to_regprocedure(
-        'public.cancel_closure_salvage_request(uuid,uuid,text)'
+        'public.cancel_transfer_request_quantity_unchecked(uuid,integer,jsonb,uuid,uuid,text)'
     ) IS NULL THEN
         RAISE EXCEPTION
-            'CANCEL_CLOSURE_SALVAGE_REQUEST_NOT_FOUND';
+            'INTERNAL_CANCELLATION_FUNCTION_NOT_FOUND';
     END IF;
 
     IF to_regprocedure(
         'public.cancel_transfer_request_quantity(uuid,integer,jsonb,uuid,uuid,text)'
     ) IS NULL THEN
         RAISE EXCEPTION
-            'CANCEL_TRANSFER_REQUEST_QUANTITY_NOT_FOUND';
+            'SAFE_CANCELLATION_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
+        'public.cancel_closure_salvage_request(uuid,uuid,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'CANCEL_CLOSURE_SALVAGE_REQUEST_NOT_FOUND';
     END IF;
 
     IF to_regprocedure(
@@ -529,7 +809,9 @@ BEGIN
     IF to_regclass('public.transfer_request_decisions') IS NULL
        OR to_regclass('public.transfer_request_events') IS NULL
        OR to_regclass('public.inventory_reservations') IS NULL
-       OR to_regclass('public.inventory_reservation_movements') IS NULL THEN
+       OR to_regclass('public.inventory_reservation_movements') IS NULL
+       OR to_regclass('public.inventory') IS NULL
+       OR to_regclass('public.storage_points') IS NULL THEN
         RAISE EXCEPTION
             'RESERVATION_RELEASE_DEPENDENCY_TABLE_MISSING';
     END IF;
