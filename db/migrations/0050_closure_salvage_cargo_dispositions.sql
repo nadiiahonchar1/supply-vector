@@ -35,7 +35,7 @@ CREATE TABLE closure_salvage_cargo_dispositions (
 
     reason TEXT NOT NULL
         CHECK (
-            LENGTH(BTRIM(reason)) BETWEEN 1 AND 2000
+            LENGTH(BTRIM(reason)) BETWEEN 1 AND 100
         ),
 
     accounting_act_number TEXT,
@@ -74,6 +74,18 @@ CREATE TABLE closure_salvage_cargo_dispositions (
                     OR accounting_act_number IS NULL
                 )
             )
+        ),
+
+    CONSTRAINT chk_closure_salvage_accounting_act_length
+        CHECK (
+            accounting_act_number IS NULL
+            OR LENGTH(BTRIM(accounting_act_number)) <= 100
+        ),
+
+    CONSTRAINT chk_closure_salvage_comment_length
+        CHECK (
+            comment IS NULL
+            OR LENGTH(comment) <= 2000
         )
 );
 
@@ -102,7 +114,10 @@ DECLARE
     v_request RECORD;
     v_shipment_item RECORD;
 BEGIN
-   
+    -- This trigger validates ownership only.
+    -- It deliberately does not acquire row locks.
+    -- Physical execution obtains locks in the canonical order.
+
     SELECT
         si.id,
         si.product_id,
@@ -117,8 +132,7 @@ BEGIN
         ON s.id = si.shipment_id
     JOIN transfer_request_sources trs
         ON trs.id = si.transfer_request_source_id
-    WHERE si.id = NEW.shipment_item_id
-    FOR UPDATE OF si, s;
+    WHERE si.id = NEW.shipment_item_id;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'SHIPMENT_ITEM_NOT_FOUND';
@@ -133,8 +147,7 @@ BEGIN
     FROM transfer_request_items tri
     JOIN transfer_requests tr
         ON tr.id = tri.transfer_request_id
-    WHERE tri.id = NEW.transfer_request_item_id
-    FOR UPDATE OF tri, tr;
+    WHERE tri.id = NEW.transfer_request_item_id;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_ITEM_NOT_FOUND';
@@ -181,6 +194,12 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+CREATE TRIGGER trg_validate_closure_salvage_disposition
+BEFORE INSERT
+ON closure_salvage_cargo_dispositions
+FOR EACH ROW
+EXECUTE FUNCTION validate_closure_salvage_disposition();
 
 
 -- =========================================================
@@ -339,14 +358,17 @@ DECLARE
     v_existing RECORD;
     v_disposition_id UUID;
     v_operation_id UUID;
+    v_request_id UUID;
 BEGIN
     IF p_operation_key IS NULL THEN
         RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
     END IF;
 
-    IF p_actor_user_id IS NULL
+    IF p_transfer_request_item_id IS NULL
+       OR p_shipment_item_id IS NULL
+       OR p_actor_user_id IS NULL
        OR p_responsible_user_id IS NULL THEN
-        RAISE EXCEPTION 'RESPONSIBLE_USER_AND_ACTOR_REQUIRED';
+        RAISE EXCEPTION 'REQUIRED_ARGUMENT_MISSING';
     END IF;
 
     IF p_disposition_type NOT IN ('return', 'loss', 'writeoff') THEN
@@ -357,8 +379,14 @@ BEGIN
         RAISE EXCEPTION 'INVALID_QUANTITY';
     END IF;
 
-    IF NULLIF(BTRIM(p_reason), '') IS NULL THEN
-        RAISE EXCEPTION 'DISPOSITION_REASON_REQUIRED';
+    IF NULLIF(BTRIM(p_reason), '') IS NULL
+       OR LENGTH(BTRIM(p_reason)) > 100 THEN
+        RAISE EXCEPTION 'INVALID_DISPOSITION_REASON';
+    END IF;
+
+    IF p_comment IS NOT NULL
+       AND LENGTH(p_comment) > 2000 THEN
+        RAISE EXCEPTION 'COMMENT_TOO_LONG';
     END IF;
 
     IF p_disposition_type = 'return' THEN
@@ -387,15 +415,49 @@ BEGIN
             RAISE EXCEPTION 'INVALID_WRITEOFF_ARGUMENTS';
         END IF;
 
-        IF NULLIF(BTRIM(p_accounting_act_number), '') IS NULL THEN
-            RAISE EXCEPTION 'WRITEOFF_ACCOUNTING_ACT_REQUIRED';
+        IF NULLIF(BTRIM(p_accounting_act_number), '') IS NULL
+           OR LENGTH(BTRIM(p_accounting_act_number)) > 100 THEN
+            RAISE EXCEPTION 'INVALID_WRITEOFF_ACCOUNTING_ACT';
         END IF;
     END IF;
 
+    -- Idempotency lock.
     PERFORM pg_advisory_xact_lock(
         hashtextextended(p_operation_key::TEXT, 0)
     );
 
+    -- Discover request ID without acquiring a row lock.
+    SELECT tri.transfer_request_id
+    INTO v_request_id
+    FROM transfer_request_items tri
+    JOIN transfer_request_sources trs
+        ON trs.transfer_request_item_id = tri.id
+    JOIN shipment_items si
+        ON si.transfer_request_source_id = trs.id
+    WHERE tri.id = p_transfer_request_item_id
+      AND si.id = p_shipment_item_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'SHIPMENT_REQUEST_ITEM_MISMATCH';
+    END IF;
+
+    -- Canonical lock order starts with the request.
+    PERFORM 1
+    FROM transfer_requests
+    WHERE id = v_request_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_FOUND';
+    END IF;
+
+    PERFORM 1
+    FROM transfer_request_items
+    WHERE id = p_transfer_request_item_id
+    FOR UPDATE;
+
+    -- Shipment execution performs its own source, trip,
+    -- shipment and shipment-item locks in the canonical order.
     SELECT *
     INTO v_existing
     FROM closure_salvage_cargo_dispositions
@@ -556,6 +618,13 @@ SELECT
             THEN 'operation_type_mismatch'
         WHEN sco.quantity <> d.quantity
             THEN 'quantity_mismatch'
+        WHEN sco.reason_code <> d.reason
+            THEN 'reason_mismatch'
+        WHEN sco.performed_by <> d.created_by
+            THEN 'actor_mismatch'
+        WHEN sco.accounting_act_number
+             IS DISTINCT FROM d.accounting_act_number
+            THEN 'accounting_act_mismatch'
         ELSE 'consistent'
     END AS integrity_status
 
@@ -563,3 +632,39 @@ FROM closure_salvage_cargo_dispositions d
 
 LEFT JOIN shipment_cargo_operations sco
     ON sco.operation_key = d.operation_key;
+
+
+-- =========================================================
+-- 8. VERIFY REQUIRED OBJECTS
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regprocedure(
+        'public.resolve_shipment_cargo(uuid,text,integer,uuid,uuid,text,uuid,text,text,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'RESOLVE_SHIPMENT_CARGO_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.shipment_cargo_operations'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'SHIPMENT_CARGO_OPERATIONS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.transfer_request_sources'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCES_TABLE_NOT_FOUND';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger
+        WHERE tgname = 'trg_validate_closure_salvage_disposition'
+          AND NOT tgisinternal
+    ) THEN
+        RAISE EXCEPTION 'DISPOSITION_VALIDATION_TRIGGER_NOT_FOUND';
+    END IF;
+END;
+$$;
