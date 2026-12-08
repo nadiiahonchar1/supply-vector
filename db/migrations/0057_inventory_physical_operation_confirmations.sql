@@ -1,8 +1,11 @@
+BEGIN;
+
+
 -- =========================================================
 -- 1. PRESERVE EXISTING INVENTORY OPERATION IMPLEMENTATIONS
 -- =========================================================
 
-ALTER FUNCTION block_inventory(
+ALTER FUNCTION public.block_inventory(
     UUID,
     INTEGER,
     TEXT,
@@ -13,7 +16,7 @@ ALTER FUNCTION block_inventory(
 )
 RENAME TO block_inventory_unchecked;
 
-ALTER FUNCTION unblock_inventory(
+ALTER FUNCTION public.unblock_inventory(
     UUID,
     INTEGER,
     TEXT,
@@ -22,7 +25,7 @@ ALTER FUNCTION unblock_inventory(
 )
 RENAME TO unblock_inventory_unchecked;
 
-ALTER FUNCTION adjust_inventory(
+ALTER FUNCTION public.adjust_inventory(
     UUID,
     INTEGER,
     TEXT,
@@ -38,7 +41,7 @@ RENAME TO adjust_inventory_unchecked;
 -- 2. BLOCK INVENTORY WITH STORAGE-POINT CONFIRMATION
 -- =========================================================
 
-CREATE OR REPLACE FUNCTION block_inventory(
+CREATE FUNCTION public.block_inventory(
     p_inventory_id UUID,
     p_quantity INTEGER,
     p_reason TEXT,
@@ -64,6 +67,7 @@ BEGIN
         hashtextextended(p_operation_key::TEXT, 0)
     );
 
+    -- Idempotent retries do not perform a new physical operation.
     SELECT id
     INTO v_existing_id
     FROM public.inventory_blocks
@@ -81,10 +85,18 @@ BEGIN
         );
     END IF;
 
-    SELECT storage_point_id
+    -- Canonical lock order:
+    -- transfer requests -> request items -> source allocations
+    -- -> storage point -> inventory -> inventory block.
+    PERFORM public.lock_inventory_reservation_context(
+        p_inventory_id,
+        p_reservation_releases
+    );
+
+    SELECT i.storage_point_id
     INTO v_storage_point_id
-    FROM public.inventory
-    WHERE id = p_inventory_id;
+    FROM public.inventory i
+    WHERE i.id = p_inventory_id;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'INVENTORY_RECORD_NOT_FOUND';
@@ -113,7 +125,7 @@ $$;
 -- 3. UNBLOCK INVENTORY WITH STORAGE-POINT CONFIRMATION
 -- =========================================================
 
-CREATE OR REPLACE FUNCTION unblock_inventory(
+CREATE FUNCTION public.unblock_inventory(
     p_block_id UUID,
     p_quantity INTEGER,
     p_reason TEXT,
@@ -138,6 +150,7 @@ BEGIN
         hashtextextended(p_operation_key::TEXT, 0)
     );
 
+    -- An existing journal entry is an idempotent retry.
     SELECT id
     INTO v_existing_id
     FROM public.inventory_block_movements
@@ -153,6 +166,7 @@ BEGIN
         );
     END IF;
 
+    -- Resolve the point without locking child records.
     SELECT
         i.id,
         i.storage_point_id
@@ -168,6 +182,8 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_BLOCK_NOT_FOUND';
     END IF;
 
+    -- The confirmation assertion locks the storage point.
+    -- The internal implementation then locks inventory and block.
     PERFORM public.assert_storage_point_physical_operation(
         v_storage_point_id,
         'inventory_unblock',
@@ -189,7 +205,7 @@ $$;
 -- 4. ADJUST INVENTORY WITH STORAGE-POINT CONFIRMATION
 -- =========================================================
 
-CREATE OR REPLACE FUNCTION adjust_inventory(
+CREATE FUNCTION public.adjust_inventory(
     p_inventory_id UUID,
     p_actual_quantity INTEGER,
     p_reason TEXT,
@@ -215,6 +231,7 @@ BEGIN
         hashtextextended(p_operation_key::TEXT, 0)
     );
 
+    -- Idempotent retries do not perform a new physical operation.
     SELECT id
     INTO v_existing_id
     FROM public.inventory_movements
@@ -232,10 +249,16 @@ BEGIN
         );
     END IF;
 
-    SELECT storage_point_id
+    -- Lock request context before the storage point.
+    PERFORM public.lock_inventory_reservation_context(
+        p_inventory_id,
+        p_reservation_releases
+    );
+
+    SELECT i.storage_point_id
     INTO v_storage_point_id
-    FROM public.inventory
-    WHERE id = p_inventory_id;
+    FROM public.inventory i
+    WHERE i.id = p_inventory_id;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'INVENTORY_RECORD_NOT_FOUND';
@@ -307,6 +330,13 @@ BEGIN
     END IF;
 
     IF to_regprocedure(
+        'public.lock_inventory_reservation_context(uuid,jsonb)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'INVENTORY_RESERVATION_CONTEXT_LOCK_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
         'public.block_inventory_unchecked(uuid,integer,text,uuid,uuid,jsonb,text)'
     ) IS NULL THEN
         RAISE EXCEPTION
@@ -326,5 +356,29 @@ BEGIN
         RAISE EXCEPTION
             'INTERNAL_ADJUSTMENT_FUNCTION_NOT_FOUND';
     END IF;
+
+    IF to_regprocedure(
+        'public.block_inventory(uuid,integer,text,uuid,uuid,jsonb,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'PUBLIC_BLOCK_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
+        'public.unblock_inventory(uuid,integer,text,uuid,uuid)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'PUBLIC_UNBLOCK_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
+        'public.adjust_inventory(uuid,integer,text,uuid,uuid,jsonb,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'PUBLIC_ADJUSTMENT_FUNCTION_NOT_FOUND';
+    END IF;
 END;
 $$;
+
+
+COMMIT;
