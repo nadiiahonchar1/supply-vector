@@ -26,7 +26,11 @@ WITH expected_dispositions AS (
     JOIN transfer_request_items tri
         ON tri.id = d.transfer_request_item_id
 
+    JOIN transfer_requests tr
+        ON tr.id = tri.transfer_request_id
+
     WHERE d.disposition_type IN ('loss', 'writeoff')
+      AND tr.request_type = 'closure_salvage'
 ),
 
 recorded_operations AS (
@@ -36,6 +40,7 @@ recorded_operations AS (
         sco.shipment_item_id,
         sco.operation_type,
         sco.quantity,
+        sco.storage_point_id,
         sco.reason_code,
         sco.accounting_act_number,
         sco.performed_by,
@@ -50,24 +55,34 @@ disposition_reconciliation AS (
     SELECT
         d.disposition_id,
         d.operation_key,
+
         d.transfer_request_id,
         d.transfer_request_item_id,
         d.shipment_item_id,
         d.product_id,
 
         d.disposition_type,
+
         d.quantity::BIGINT AS expected_quantity,
+        o.quantity::BIGINT AS executed_quantity,
+
         d.reason AS expected_reason,
-        d.accounting_act_number AS expected_accounting_act_number,
+        o.reason_code AS executed_reason,
+
+        d.accounting_act_number
+            AS expected_accounting_act_number,
+
+        o.accounting_act_number
+            AS executed_accounting_act_number,
+
         d.created_by AS expected_actor,
+        o.performed_by AS executed_by,
+
         d.responsible_user_id,
 
+        o.storage_point_id AS executed_storage_point_id,
+
         o.cargo_operation_id,
-        o.operation_type,
-        o.quantity::BIGINT AS executed_quantity,
-        o.reason_code AS executed_reason,
-        o.accounting_act_number AS executed_accounting_act_number,
-        o.performed_by AS executed_by,
         o.occurred_at,
 
         CASE
@@ -86,6 +101,9 @@ disposition_reconciliation AS (
                  IS DISTINCT FROM d.quantity
                 THEN 'quantity_mismatch'
 
+            WHEN o.storage_point_id IS NOT NULL
+                THEN 'unexpected_storage_point'
+
             WHEN o.reason_code
                  IS DISTINCT FROM d.reason
                 THEN 'reason_mismatch'
@@ -97,6 +115,17 @@ disposition_reconciliation AS (
             WHEN o.performed_by
                  IS DISTINCT FROM d.created_by
                 THEN 'actor_mismatch'
+
+            WHEN d.disposition_type = 'writeoff'
+             AND NULLIF(
+                 BTRIM(o.accounting_act_number),
+                 ''
+             ) IS NULL
+                THEN 'missing_accounting_act'
+
+            WHEN d.disposition_type = 'loss'
+             AND o.accounting_act_number IS NOT NULL
+                THEN 'unexpected_accounting_act'
 
             ELSE 'consistent'
         END AS reconciliation_status
@@ -118,18 +147,25 @@ orphan_operations AS (
         si.product_id,
 
         o.operation_type AS disposition_type,
+
         NULL::BIGINT AS expected_quantity,
+        o.quantity::BIGINT AS executed_quantity,
+
         NULL::TEXT AS expected_reason,
+        o.reason_code AS executed_reason,
+
         NULL::TEXT AS expected_accounting_act_number,
+        o.accounting_act_number
+            AS executed_accounting_act_number,
+
         NULL::UUID AS expected_actor,
+        o.performed_by AS executed_by,
+
         NULL::UUID AS responsible_user_id,
 
+        o.storage_point_id AS executed_storage_point_id,
+
         o.cargo_operation_id,
-        o.operation_type,
-        o.quantity::BIGINT AS executed_quantity,
-        o.reason_code AS executed_reason,
-        o.accounting_act_number AS executed_accounting_act_number,
-        o.performed_by AS executed_by,
         o.occurred_at,
 
         'operation_without_disposition'::TEXT
@@ -152,7 +188,7 @@ orphan_operations AS (
     WHERE tr.request_type = 'closure_salvage'
       AND NOT EXISTS (
           SELECT 1
-          FROM expected_dispositions d
+          FROM closure_salvage_cargo_dispositions d
           WHERE d.operation_key = o.operation_key
       )
 )
@@ -160,12 +196,14 @@ orphan_operations AS (
 SELECT
     disposition_id,
     operation_key,
+
     transfer_request_id,
     transfer_request_item_id,
     shipment_item_id,
     product_id,
 
     disposition_type,
+
     expected_quantity,
     executed_quantity,
 
@@ -177,7 +215,9 @@ SELECT
 
     expected_actor,
     executed_by,
+
     responsible_user_id,
+    executed_storage_point_id,
 
     cargo_operation_id,
     occurred_at,
@@ -191,12 +231,14 @@ UNION ALL
 SELECT
     disposition_id,
     operation_key,
+
     transfer_request_id,
     transfer_request_item_id,
     shipment_item_id,
     product_id,
 
     disposition_type,
+
     expected_quantity,
     executed_quantity,
 
@@ -208,7 +250,9 @@ SELECT
 
     expected_actor,
     executed_by,
+
     responsible_user_id,
+    executed_storage_point_id,
 
     cargo_operation_id,
     occurred_at,
@@ -272,13 +316,18 @@ SELECT
         0
     )::BIGINT AS executed_writeoff_quantity,
 
-    COUNT(*) FILTER (
+    COUNT(r.disposition_id) FILTER (
         WHERE r.reconciliation_status = 'consistent'
     )::BIGINT AS consistent_operation_count,
 
-    COUNT(*) FILTER (
+    COUNT(r.disposition_id) FILTER (
         WHERE r.reconciliation_status <> 'consistent'
     )::BIGINT AS inconsistent_operation_count,
+
+    COUNT(*) FILTER (
+        WHERE r.reconciliation_status =
+            'operation_without_disposition'
+    )::BIGINT AS orphan_operation_count,
 
     CASE
         WHEN COUNT(r.operation_key) = 0
@@ -325,3 +374,40 @@ ON shipment_cargo_operations (
     shipment_item_id
 )
 WHERE operation_type IN ('loss', 'writeoff');
+
+
+-- =========================================================
+-- 4. VERIFY REQUIRED OBJECTS
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regclass(
+        'public.closure_salvage_cargo_dispositions'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'CLOSURE_SALVAGE_DISPOSITIONS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.shipment_cargo_operations'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'SHIPMENT_CARGO_OPERATIONS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.v_closure_salvage_loss_writeoff_reconciliation'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'LOSS_WRITEOFF_RECONCILIATION_VIEW_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.v_closure_salvage_loss_writeoff_summary'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'LOSS_WRITEOFF_SUMMARY_VIEW_NOT_FOUND';
+    END IF;
+END;
+$$;
