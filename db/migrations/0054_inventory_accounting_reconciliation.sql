@@ -2,7 +2,9 @@
 -- 1. RESERVATION JOURNAL TOTALS
 -- =========================================================
 
-CREATE OR REPLACE VIEW v_inventory_reservation_accounting AS
+CREATE OR REPLACE VIEW
+    v_inventory_reservation_accounting
+AS
 WITH movement_totals AS (
     SELECT
         m.reservation_id,
@@ -37,9 +39,14 @@ SELECT
     r.inventory_id,
     r.transfer_request_source_id,
 
-    r.reserved_quantity::BIGINT AS recorded_reserved_quantity,
-    r.consumed_quantity::BIGINT AS recorded_consumed_quantity,
-    r.released_quantity::BIGINT AS recorded_released_quantity,
+    r.reserved_quantity::BIGINT
+        AS recorded_reserved_quantity,
+
+    r.consumed_quantity::BIGINT
+        AS recorded_consumed_quantity,
+
+    r.released_quantity::BIGINT
+        AS recorded_released_quantity,
 
     (
         r.reserved_quantity::BIGINT
@@ -57,12 +64,23 @@ SELECT
         AS journal_released_quantity,
 
     (
-        r.reserved_quantity::BIGINT
-        = COALESCE(m.journal_reserved_quantity, 0)
+        r.reserved_quantity >= 0
+        AND r.consumed_quantity >= 0
+        AND r.released_quantity >= 0
+
+        AND (
+            r.consumed_quantity::BIGINT
+            + r.released_quantity::BIGINT
+        ) <= r.reserved_quantity::BIGINT
+
+        AND r.reserved_quantity::BIGINT
+            = COALESCE(m.journal_reserved_quantity, 0)
+
         AND r.consumed_quantity::BIGINT
-        = COALESCE(m.journal_consumed_quantity, 0)
+            = COALESCE(m.journal_consumed_quantity, 0)
+
         AND r.released_quantity::BIGINT
-        = COALESCE(m.journal_released_quantity, 0)
+            = COALESCE(m.journal_released_quantity, 0)
     ) AS journal_is_valid
 
 FROM inventory_reservations r
@@ -75,7 +93,9 @@ LEFT JOIN movement_totals m
 -- 2. INDEPENDENT BLOCK JOURNAL RECONCILIATION
 -- =========================================================
 
-CREATE OR REPLACE VIEW v_inventory_block_accounting AS
+CREATE OR REPLACE VIEW
+    v_inventory_block_accounting
+AS
 WITH movement_totals AS (
     SELECT
         m.block_id,
@@ -108,8 +128,11 @@ block_reconciliation AS (
         b.inventory_id,
         b.operation_key,
 
-        b.initial_quantity::BIGINT AS initial_quantity,
-        b.unblocked_quantity::BIGINT AS unblocked_quantity,
+        b.initial_quantity::BIGINT
+            AS initial_quantity,
+
+        b.unblocked_quantity::BIGINT
+            AS unblocked_quantity,
 
         (
             b.initial_quantity::BIGINT
@@ -126,17 +149,26 @@ block_reconciliation AS (
             AS journal_unblocked_quantity,
 
         CASE
+            WHEN b.initial_quantity <= 0
+              OR b.unblocked_quantity < 0
+              OR b.unblocked_quantity > b.initial_quantity
+                THEN FALSE
+
             WHEN b.operation_key IS NOT NULL THEN
                 COALESCE(m.block_movement_count, 0) = 1
+
                 AND COALESCE(m.journal_blocked_quantity, 0)
                     = b.initial_quantity
+
                 AND COALESCE(m.journal_unblocked_quantity, 0)
                     = b.unblocked_quantity
 
             ELSE
                 COALESCE(m.block_movement_count, 0) <= 1
+
                 AND COALESCE(m.journal_blocked_quantity, 0)
                     <= b.initial_quantity
+
                 AND COALESCE(m.journal_unblocked_quantity, 0)
                     <= b.unblocked_quantity
         END AS journal_is_valid
@@ -155,7 +187,9 @@ FROM block_reconciliation;
 -- 3. CLOSURE BLOCK JOURNAL RECONCILIATION
 -- =========================================================
 
-CREATE OR REPLACE VIEW v_inventory_closure_block_accounting AS
+CREATE OR REPLACE VIEW
+    v_inventory_closure_block_accounting
+AS
 WITH movement_totals AS (
     SELECT
         m.closure_block_id,
@@ -178,8 +212,11 @@ SELECT
     b.storage_point_id,
     b.product_id,
 
-    b.initial_quantity::BIGINT AS initial_quantity,
-    b.released_quantity::BIGINT AS released_quantity,
+    b.initial_quantity::BIGINT
+        AS initial_quantity,
+
+    b.released_quantity::BIGINT
+        AS released_quantity,
 
     (
         b.initial_quantity::BIGINT
@@ -190,8 +227,12 @@ SELECT
         AS journal_released_quantity,
 
     (
-        b.released_quantity::BIGINT
-        = COALESCE(m.journal_released_quantity, 0)
+        b.initial_quantity > 0
+        AND b.released_quantity >= 0
+        AND b.released_quantity <= b.initial_quantity
+
+        AND b.released_quantity::BIGINT
+            = COALESCE(m.journal_released_quantity, 0)
     ) AS journal_is_valid
 
 FROM storage_point_closure_blocks b
@@ -204,7 +245,9 @@ LEFT JOIN movement_totals m
 -- 4. INVENTORY-LEVEL ACCOUNTING RECONCILIATION
 -- =========================================================
 
-CREATE OR REPLACE VIEW v_inventory_accounting_integrity AS
+CREATE OR REPLACE VIEW
+    v_inventory_accounting_integrity
+AS
 WITH reservation_totals AS (
     SELECT
         r.inventory_id,
@@ -280,41 +323,90 @@ SELECT
     i.blocked_quantity::BIGINT
         AS recorded_independent_blocked_quantity,
 
-    COALESCE(ibt.calculated_independent_blocked_quantity, 0)
-        AS calculated_independent_blocked_quantity,
+    COALESCE(
+        ibt.calculated_independent_blocked_quantity,
+        0
+    ) AS calculated_independent_blocked_quantity,
 
     (
         i.blocked_quantity::BIGINT
-        - COALESCE(ibt.calculated_independent_blocked_quantity, 0)
+        - COALESCE(
+            ibt.calculated_independent_blocked_quantity,
+            0
+        )
     ) AS independent_blocked_quantity_difference,
 
-    COALESCE(cbt.calculated_closure_blocked_quantity, 0)
-        AS calculated_closure_blocked_quantity,
+    COALESCE(
+        cbt.calculated_closure_blocked_quantity,
+        0
+    ) AS calculated_closure_blocked_quantity,
 
-    COALESCE(rt.reservation_journal_is_valid, TRUE)
-        AS reservation_journal_is_valid,
+    COALESCE(
+        rt.reservation_journal_is_valid,
+        TRUE
+    ) AS reservation_journal_is_valid,
 
-    COALESCE(ibt.independent_block_journal_is_valid, TRUE)
-        AS independent_block_journal_is_valid,
+    COALESCE(
+        ibt.independent_block_journal_is_valid,
+        TRUE
+    ) AS independent_block_journal_is_valid,
 
-    COALESCE(cbt.closure_block_journal_is_valid, TRUE)
-        AS closure_block_journal_is_valid,
+    COALESCE(
+        cbt.closure_block_journal_is_valid,
+        TRUE
+    ) AS closure_block_journal_is_valid,
 
     (
         i.quantity::BIGINT
         - i.reserved_quantity::BIGINT
         - i.blocked_quantity::BIGINT
-        - COALESCE(cbt.calculated_closure_blocked_quantity, 0)
+        - COALESCE(
+            cbt.calculated_closure_blocked_quantity,
+            0
+        )
     ) AS calculated_effective_available_quantity,
 
     (
-        i.reserved_quantity::BIGINT
-        = COALESCE(rt.calculated_reserved_quantity, 0)
+        i.quantity >= 0
+        AND i.reserved_quantity >= 0
+        AND i.blocked_quantity >= 0
+
+        AND i.reserved_quantity::BIGINT
+            = COALESCE(
+                rt.calculated_reserved_quantity,
+                0
+            )
+
         AND i.blocked_quantity::BIGINT
-        = COALESCE(ibt.calculated_independent_blocked_quantity, 0)
-        AND COALESCE(rt.reservation_journal_is_valid, TRUE)
-        AND COALESCE(ibt.independent_block_journal_is_valid, TRUE)
-        AND COALESCE(cbt.closure_block_journal_is_valid, TRUE)
+            = COALESCE(
+                ibt.calculated_independent_blocked_quantity,
+                0
+            )
+
+        AND COALESCE(
+            rt.reservation_journal_is_valid,
+            TRUE
+        )
+
+        AND COALESCE(
+            ibt.independent_block_journal_is_valid,
+            TRUE
+        )
+
+        AND COALESCE(
+            cbt.closure_block_journal_is_valid,
+            TRUE
+        )
+
+        AND (
+            i.quantity::BIGINT
+            - i.reserved_quantity::BIGINT
+            - i.blocked_quantity::BIGINT
+            - COALESCE(
+                cbt.calculated_closure_blocked_quantity,
+                0
+            )
+        ) >= 0
     ) AS accounting_is_valid
 
 FROM inventory i
@@ -333,7 +425,9 @@ LEFT JOIN closure_block_totals cbt
 -- 5. INVENTORY ACCOUNTING ISSUES
 -- =========================================================
 
-CREATE OR REPLACE VIEW v_inventory_accounting_issues AS
+CREATE OR REPLACE VIEW
+    v_inventory_accounting_issues
+AS
 SELECT
     a.*,
 
@@ -384,13 +478,16 @@ WHERE
 -- 6. STORAGE POINT ACCOUNTING SUMMARY
 -- =========================================================
 
-CREATE OR REPLACE VIEW v_storage_point_inventory_accounting_summary AS
+CREATE OR REPLACE VIEW
+    v_storage_point_inventory_accounting_summary
+AS
 SELECT
     sp.id AS storage_point_id,
     sp.name AS storage_point_name,
     sp.status AS storage_point_status,
 
-    COUNT(a.inventory_id)::BIGINT AS inventory_item_count,
+    COUNT(a.inventory_id)::BIGINT
+        AS inventory_item_count,
 
     COALESCE(
         SUM(a.physical_quantity),
@@ -465,3 +562,68 @@ ON storage_point_closure_block_movements (
     closure_block_id,
     movement_type
 );
+
+
+-- =========================================================
+-- 8. VERIFY REQUIRED OBJECTS
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regclass(
+        'public.inventory_reservations'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'INVENTORY_RESERVATIONS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.inventory_reservation_movements'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'INVENTORY_RESERVATION_MOVEMENTS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.inventory_blocks'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'INVENTORY_BLOCKS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.inventory_block_movements'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'INVENTORY_BLOCK_MOVEMENTS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.storage_point_closure_blocks'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'STORAGE_POINT_CLOSURE_BLOCKS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.storage_point_closure_block_movements'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'STORAGE_POINT_CLOSURE_BLOCK_MOVEMENTS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.v_inventory_accounting_integrity'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'INVENTORY_ACCOUNTING_INTEGRITY_VIEW_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.v_inventory_accounting_issues'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'INVENTORY_ACCOUNTING_ISSUES_VIEW_NOT_FOUND';
+    END IF;
+END;
+$$;
