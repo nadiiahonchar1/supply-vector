@@ -1,10 +1,16 @@
+BEGIN;
+
+
 -- =========================================================
--- 1. INVENTORY MOVEMENT INVENTORY REFERENCE
+-- 1. INVENTORY MOVEMENT REFERENCES AND IDEMPOTENCY
 -- =========================================================
 
 ALTER TABLE inventory_movements
     ADD COLUMN IF NOT EXISTS inventory_id UUID;
 
+-- The base schema already contains inventory_id.
+-- This backfill also supports databases created from an
+-- earlier version of the inventory schema.
 UPDATE inventory_movements im
 SET inventory_id = i.id
 FROM inventory i
@@ -45,6 +51,16 @@ $$;
 ALTER TABLE inventory_movements
     ALTER COLUMN inventory_id SET NOT NULL;
 
+-- The original inventory_movements schema did not contain
+-- operation_key, although receipt registration requires it.
+ALTER TABLE inventory_movements
+    ADD COLUMN IF NOT EXISTS operation_key UUID;
+
+CREATE UNIQUE INDEX IF NOT EXISTS
+    uq_inventory_movements_operation_key
+ON inventory_movements (operation_key)
+WHERE operation_key IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS
     idx_inventory_movements_inventory_created
 ON inventory_movements (
@@ -67,7 +83,158 @@ WHERE operation_key IS NOT NULL;
 
 
 -- =========================================================
--- 3. VALIDATE RECEIPT INPUT
+-- 3. ALLOW RECEIPT CONFIRMATION AT UNAVAILABLE POINTS
+-- =========================================================
+
+CREATE OR REPLACE FUNCTION confirm_storage_point_operation(
+    p_storage_point_id UUID,
+    p_operation_type TEXT,
+    p_operation_key UUID,
+    p_employee_id UUID,
+    p_comment TEXT DEFAULT NULL
+)
+RETURNS UUID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_point_status TEXT;
+    v_existing RECORD;
+    v_confirmation_id UUID;
+BEGIN
+    IF p_storage_point_id IS NULL
+       OR p_operation_type IS NULL
+       OR BTRIM(p_operation_type) = ''
+       OR p_operation_key IS NULL
+       OR p_employee_id IS NULL THEN
+        RAISE EXCEPTION
+            'INVALID_STORAGE_POINT_CONFIRMATION_ARGUMENTS';
+    END IF;
+
+    IF p_comment IS NOT NULL
+       AND BTRIM(p_comment) = '' THEN
+        RAISE EXCEPTION
+            'INVALID_CONFIRMATION_COMMENT';
+    END IF;
+
+    IF p_operation_type NOT IN (
+        'shipment_load',
+        'shipment_unload',
+        'shipment_receive',
+        'shipment_return',
+        'inventory_block',
+        'inventory_unblock',
+        'inventory_adjustment',
+        'inventory_receipt'
+    ) THEN
+        RAISE EXCEPTION
+            'UNSUPPORTED_PHYSICAL_OPERATION_TYPE';
+    END IF;
+
+    SELECT sp.status
+    INTO v_point_status
+    FROM storage_points sp
+    WHERE sp.id = p_storage_point_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION
+            'STORAGE_POINT_NOT_FOUND';
+    END IF;
+
+    IF v_point_status <> 'unavailable' THEN
+        RAISE EXCEPTION
+            'CONFIRMATION_REQUIRES_UNAVAILABLE_STORAGE_POINT';
+    END IF;
+
+    -- One currently active responsible employee is sufficient.
+    IF NOT EXISTS (
+        SELECT 1
+        FROM storage_point_responsibles spr
+        JOIN employees e
+            ON e.id = spr.employee_id
+        WHERE spr.storage_point_id = p_storage_point_id
+          AND spr.employee_id = p_employee_id
+          AND spr.valid_from <= CURRENT_DATE
+          AND (
+              spr.valid_until IS NULL
+              OR spr.valid_until >= CURRENT_DATE
+          )
+          AND e.is_active = TRUE
+    ) THEN
+        RAISE EXCEPTION
+            'ACTIVE_STORAGE_POINT_RESPONSIBLE_REQUIRED';
+    END IF;
+
+    SELECT c.*
+    INTO v_existing
+    FROM storage_point_operation_confirmations c
+    WHERE c.storage_point_id = p_storage_point_id
+      AND c.operation_type = p_operation_type
+      AND c.operation_key = p_operation_key
+      AND c.confirmed_by = p_employee_id;
+
+    IF FOUND THEN
+        IF v_existing.comment IS DISTINCT FROM p_comment THEN
+            RAISE EXCEPTION
+                'IDEMPOTENCY_KEY_REUSED';
+        END IF;
+
+        RETURN v_existing.id;
+    END IF;
+
+    INSERT INTO storage_point_operation_confirmations (
+        storage_point_id,
+        operation_type,
+        operation_key,
+        confirmed_by,
+        comment
+    )
+    VALUES (
+        p_storage_point_id,
+        p_operation_type,
+        p_operation_key,
+        p_employee_id,
+        p_comment
+    )
+    ON CONFLICT (
+        storage_point_id,
+        operation_type,
+        operation_key,
+        confirmed_by
+    )
+    DO NOTHING
+    RETURNING id
+    INTO v_confirmation_id;
+
+    IF v_confirmation_id IS NULL THEN
+        SELECT c.id, c.comment
+        INTO v_existing
+        FROM storage_point_operation_confirmations c
+        WHERE c.storage_point_id = p_storage_point_id
+          AND c.operation_type = p_operation_type
+          AND c.operation_key = p_operation_key
+          AND c.confirmed_by = p_employee_id;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION
+                'STORAGE_POINT_CONFIRMATION_CREATION_FAILED';
+        END IF;
+
+        IF v_existing.comment IS DISTINCT FROM p_comment THEN
+            RAISE EXCEPTION
+                'IDEMPOTENCY_KEY_REUSED';
+        END IF;
+
+        RETURN v_existing.id;
+    END IF;
+
+    RETURN v_confirmation_id;
+END;
+$$;
+
+
+-- =========================================================
+-- 4. VALIDATE RECEIPT INPUT
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION validate_inventory_receipt_item_input(
@@ -84,8 +251,11 @@ DECLARE
     v_comment TEXT;
 BEGIN
     IF p_items IS NULL
-       OR jsonb_typeof(p_items) <> 'array'
-       OR jsonb_array_length(p_items) = 0 THEN
+       OR jsonb_typeof(p_items) <> 'array' THEN
+        RAISE EXCEPTION 'INVALID_RECEIPT_ITEMS';
+    END IF;
+
+    IF jsonb_array_length(p_items) = 0 THEN
         RAISE EXCEPTION 'INVALID_RECEIPT_ITEMS';
     END IF;
 
@@ -118,9 +288,9 @@ BEGIN
             RAISE EXCEPTION 'INVALID_RECEIPT_ITEM';
         END IF;
 
-        IF v_item ? 'supplier_name'
-           AND jsonb_typeof(v_item->'supplier_name') <> 'string' THEN
-            RAISE EXCEPTION 'INVALID_RECEIPT_SUPPLIER';
+        IF NOT (v_item ? 'supplier_name')
+           OR jsonb_typeof(v_item->'supplier_name') <> 'string' THEN
+            RAISE EXCEPTION 'RECEIPT_SUPPLIER_REQUIRED';
         END IF;
 
         v_supplier_name := NULLIF(
@@ -137,7 +307,8 @@ BEGIN
         END IF;
 
         IF v_item ? 'comment'
-           AND jsonb_typeof(v_item->'comment') NOT IN ('string', 'null') THEN
+           AND jsonb_typeof(v_item->'comment')
+                NOT IN ('string', 'null') THEN
             RAISE EXCEPTION 'INVALID_RECEIPT_ITEM_COMMENT';
         END IF;
 
@@ -164,7 +335,7 @@ $$;
 
 
 -- =========================================================
--- 4. REGISTER INVENTORY RECEIPT
+-- 5. REGISTER INVENTORY RECEIPT
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION register_inventory_receipt(
@@ -201,7 +372,6 @@ DECLARE
     v_expected_item_count BIGINT;
     v_existing_item_count BIGINT;
 BEGIN
- 
     IF p_storage_point_id IS NULL
        OR p_created_by IS NULL
        OR p_operation_key IS NULL THEN
@@ -294,6 +464,7 @@ BEGIN
         RETURN v_existing_receipt.id;
     END IF;
 
+    -- Lock storage point before inventory rows.
     SELECT
         sp.id,
         sp.status
@@ -333,6 +504,7 @@ BEGIN
     RETURNING id
     INTO v_receipt_id;
 
+    -- Create missing inventory rows in deterministic order.
     FOR v_item IN
         SELECT value
         FROM jsonb_array_elements(p_items)
@@ -366,6 +538,7 @@ BEGIN
         DO NOTHING;
     END LOOP;
 
+    -- Register receipt items and inventory movements.
     FOR v_item IN
         SELECT value
         FROM jsonb_array_elements(p_items)
@@ -421,6 +594,7 @@ BEGIN
             updated_at = NOW()
         WHERE id = v_inventory.id;
 
+        -- Derive a stable key for each product movement.
         v_item_operation_hash := MD5(
             p_operation_key::TEXT
             || ':inventory_receipt:'
@@ -475,10 +649,12 @@ $$;
 
 
 -- =========================================================
--- 5. RECEIPT HISTORY VIEW
+-- 6. RECEIPT HISTORY VIEW
 -- =========================================================
 
-CREATE OR REPLACE VIEW v_inventory_receipt_details AS
+CREATE OR REPLACE VIEW
+    v_inventory_receipt_details
+AS
 SELECT
     r.id AS receipt_id,
     r.receipt_number,
@@ -514,7 +690,7 @@ JOIN products p
 
 
 -- =========================================================
--- 6. RECEIPT HISTORY INDEXES
+-- 7. RECEIPT HISTORY INDEXES
 -- =========================================================
 
 CREATE INDEX IF NOT EXISTS
@@ -530,3 +706,53 @@ ON inventory_receipts (
     storage_point_id,
     received_at DESC
 );
+
+
+-- =========================================================
+-- 8. VERIFY REQUIRED OBJECTS
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regprocedure(
+        'public.register_inventory_receipt(uuid,text,uuid,uuid,jsonb,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'REGISTER_INVENTORY_RECEIPT_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
+        'public.assert_storage_point_physical_operation(uuid,text,uuid)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'STORAGE_POINT_PHYSICAL_OPERATION_GUARD_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
+        'public.confirm_storage_point_operation(uuid,text,uuid,uuid,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'STORAGE_POINT_CONFIRMATION_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_attribute
+        WHERE attrelid = 'inventory_movements'::REGCLASS
+          AND attname = 'operation_key'
+          AND NOT attisdropped
+    ) THEN
+        RAISE EXCEPTION
+            'INVENTORY_MOVEMENT_OPERATION_KEY_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.v_inventory_receipt_details'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'INVENTORY_RECEIPT_DETAILS_VIEW_NOT_FOUND';
+    END IF;
+END;
+$$;
+
+COMMIT;
