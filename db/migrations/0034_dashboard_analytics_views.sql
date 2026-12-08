@@ -1,39 +1,51 @@
+
+BEGIN;
+
 -- =========================================================
 -- 1. INVENTORY OVERVIEW
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_inventory_overview AS
 SELECT
-  sp.id AS storage_point_id,
-  sp.name AS storage_point_name,
-  sp.city,
-  sp.status AS storage_point_status,
+    a.inventory_id,
 
-  p.id AS product_id,
-  p.sku,
-  p.name AS product_name,
-  p.weight_kg,
-  p.volume_m3,
+    a.storage_point_id,
+    a.storage_point_name,
+    sp.city,
+    a.storage_point_status,
 
-  i.quantity AS physical_quantity,
-  i.reserved_quantity,
-  i.blocked_quantity,
+    a.product_id,
+    a.sku,
+    a.product_name,
+    p.weight_kg,
+    p.volume_m3,
 
-  (
-    i.quantity
-    - i.reserved_quantity
-    - i.blocked_quantity
-  ) AS available_quantity,
+    a.physical_quantity,
+    a.reserved_quantity,
+    a.blocked_quantity,
+    a.closure_blocked_quantity,
 
-  i.updated_at
+    a.calculated_available_quantity,
+    a.effective_available_quantity AS available_quantity,
 
-FROM inventory i
+    a.physical_quantity
+        - a.reserved_quantity
+        - a.blocked_quantity
+        - a.closure_blocked_quantity
+        AS unadjusted_available_quantity,
+
+    i.updated_at
+
+FROM v_inventory_effective_availability a
 
 JOIN storage_points sp
-  ON sp.id = i.storage_point_id
+    ON sp.id = a.storage_point_id
 
 JOIN products p
-  ON p.id = i.product_id;
+    ON p.id = a.product_id
+
+JOIN inventory i
+    ON i.id = a.inventory_id;
 
 
 -- =========================================================
@@ -42,48 +54,66 @@ JOIN products p
 
 CREATE OR REPLACE VIEW v_transfer_request_overview AS
 SELECT
-  tr.id,
-  tr.request_number,
-  tr.destination_storage_point_id,
-  tr.created_by,
-  tr.status,
-  tr.priority,
-  tr.urgent_approval_status,
-  tr.created_at,
-  tr.updated_at,
+    tr.id,
+    tr.request_number,
 
-  COUNT(DISTINCT tri.id) AS product_count,
+    tr.destination_storage_point_id,
+    destination.name AS destination_storage_point_name,
 
-  COALESCE(
-    SUM(tri.requested_quantity),
-    0
-  ) AS requested_quantity,
+    tr.created_by,
+    tr.status,
+    tr.priority,
+    tr.urgent_approval_status,
 
-  COALESCE(
-    SUM(tri.cancelled_quantity),
-    0
-  ) AS cancelled_quantity,
+    tr.created_at,
+    tr.updated_at,
+    tr.submitted_at,
+    tr.approved_at,
+    tr.completed_at,
+    tr.cancelled_at,
 
-  COUNT(DISTINCT trs.id) AS source_allocation_count
+    COALESCE(items.product_count, 0)
+        AS product_count,
+
+    COALESCE(items.requested_quantity, 0)
+        AS requested_quantity,
+
+    COALESCE(items.cancelled_quantity, 0)
+        AS cancelled_quantity,
+
+    COALESCE(sources.source_allocation_count, 0)
+        AS source_allocation_count
 
 FROM transfer_requests tr
 
-LEFT JOIN transfer_request_items tri
-  ON tri.transfer_request_id = tr.id
+JOIN storage_points destination
+    ON destination.id = tr.destination_storage_point_id
 
-LEFT JOIN transfer_request_sources trs
-  ON trs.transfer_request_item_id = tri.id
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*) AS product_count,
 
-GROUP BY
-  tr.id,
-  tr.request_number,
-  tr.destination_storage_point_id,
-  tr.created_by,
-  tr.status,
-  tr.priority,
-  tr.urgent_approval_status,
-  tr.created_at,
-  tr.updated_at;
+        COALESCE(
+            SUM(tri.requested_quantity),
+            0
+        ) AS requested_quantity,
+
+        COALESCE(
+            SUM(tri.cancelled_quantity),
+            0
+        ) AS cancelled_quantity
+
+    FROM transfer_request_items tri
+    WHERE tri.transfer_request_id = tr.id
+) items ON TRUE
+
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*) AS source_allocation_count
+
+    FROM transfer_request_sources trs
+    WHERE trs.transfer_request_id = tr.id
+) sources ON TRUE;
 
 
 -- =========================================================
@@ -92,133 +122,146 @@ GROUP BY
 
 CREATE OR REPLACE VIEW v_shipment_overview AS
 SELECT
-  s.id,
-  s.shipment_number,
-  s.transfer_request_id,
-  s.source_storage_point_id,
-  s.destination_storage_point_id,
-  s.trip_id,
-  s.status,
-  s.created_by,
-  s.created_at,
+    s.id,
+    s.shipment_number,
 
-  COUNT(DISTINCT si.id) AS item_count,
+    s.transfer_request_id,
+    s.source_storage_point_id,
+    s.destination_storage_point_id,
+    s.trip_id,
 
-  COALESCE(
-    SUM(si.planned_quantity),
-    0
-  ) AS planned_quantity,
+    source.name AS source_storage_point_name,
+    destination.name AS destination_storage_point_name,
 
-  COALESCE(cargo.loaded_quantity, 0)
-    AS loaded_quantity,
+    s.status,
+    s.created_by,
+    s.created_at,
 
-  COALESCE(cargo.unloaded_quantity, 0)
-    AS unloaded_before_departure_quantity,
+    COALESCE(cargo.item_count, 0)
+        AS item_count,
 
-  COALESCE(cargo.received_quantity, 0)
-    AS received_quantity,
+    COALESCE(cargo.planned_quantity, 0)
+        AS planned_quantity,
 
-  COALESCE(cargo.returned_quantity, 0)
-    AS returned_quantity,
+    COALESCE(cargo.loaded_quantity, 0)
+        AS loaded_quantity,
 
-  COALESCE(cargo.lost_quantity, 0)
-    AS lost_quantity,
+    COALESCE(cargo.unloaded_quantity, 0)
+        AS unloaded_before_departure_quantity,
 
-  COALESCE(cargo.written_off_quantity, 0)
-    AS written_off_quantity,
+    COALESCE(cargo.received_quantity, 0)
+        AS received_quantity,
 
-  COALESCE(cargo.transferred_quantity, 0)
-    AS responsibility_transferred_quantity,
+    COALESCE(cargo.returned_quantity, 0)
+        AS returned_quantity,
 
-  COALESCE(cargo.unresolved_quantity, 0)
-    AS unresolved_quantity
+    COALESCE(cargo.lost_quantity, 0)
+        AS lost_quantity,
+
+    COALESCE(cargo.written_off_quantity, 0)
+        AS written_off_quantity,
+
+    COALESCE(cargo.transferred_quantity, 0)
+        AS responsibility_transferred_quantity,
+
+    COALESCE(cargo.unresolved_quantity, 0)
+        AS unresolved_quantity
 
 FROM shipments s
 
-LEFT JOIN shipment_items si
-  ON si.shipment_id = s.id
+JOIN storage_points source
+    ON source.id = s.source_storage_point_id
 
-LEFT JOIN (
-  SELECT
-    si.shipment_id,
+JOIN storage_points destination
+    ON destination.id = s.destination_storage_point_id
 
-    SUM(co.quantity) FILTER (
-      WHERE co.operation_type = 'load'
-    ) AS loaded_quantity,
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(DISTINCT si.id) AS item_count,
 
-    SUM(co.quantity) FILTER (
-      WHERE co.operation_type = 'unload_before_departure'
-    ) AS unloaded_quantity,
+        COALESCE(
+            SUM(si.planned_quantity),
+            0
+        ) AS planned_quantity,
 
-    SUM(co.quantity) FILTER (
-      WHERE co.operation_type = 'receive'
-    ) AS received_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'load'
+            ),
+            0
+        ) AS loaded_quantity,
 
-    SUM(co.quantity) FILTER (
-      WHERE co.operation_type = 'return'
-    ) AS returned_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'unload_before_departure'
+            ),
+            0
+        ) AS unloaded_quantity,
 
-    SUM(co.quantity) FILTER (
-      WHERE co.operation_type = 'loss'
-    ) AS lost_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'receive'
+            ),
+            0
+        ) AS received_quantity,
 
-    SUM(co.quantity) FILTER (
-      WHERE co.operation_type = 'writeoff'
-    ) AS written_off_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'return'
+            ),
+            0
+        ) AS returned_quantity,
 
-    SUM(co.quantity) FILTER (
-      WHERE co.operation_type = 'responsibility_transfer'
-    ) AS transferred_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'loss'
+            ),
+            0
+        ) AS lost_quantity,
 
-    (
-      COALESCE(
-        SUM(co.quantity) FILTER (
-          WHERE co.operation_type = 'load'
-        ),
-        0
-      )
-      -
-      COALESCE(
-        SUM(co.quantity) FILTER (
-          WHERE co.operation_type IN (
-            'unload_before_departure',
-            'receive',
-            'return',
-            'loss',
-            'writeoff'
-          )
-        ),
-        0
-      )
-    ) AS unresolved_quantity
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'writeoff'
+            ),
+            0
+        ) AS written_off_quantity,
 
-  FROM shipment_items si
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'responsibility_transfer'
+            ),
+            0
+        ) AS transferred_quantity,
 
-  LEFT JOIN shipment_cargo_operations co
-    ON co.shipment_item_id = si.id
+        (
+            COALESCE(
+                SUM(co.quantity) FILTER (
+                    WHERE co.operation_type = 'load'
+                ),
+                0
+            )
+            -
+            COALESCE(
+                SUM(co.quantity) FILTER (
+                    WHERE co.operation_type IN (
+                        'unload_before_departure',
+                        'receive',
+                        'return',
+                        'loss',
+                        'writeoff'
+                    )
+                ),
+                0
+            )
+        ) AS unresolved_quantity
 
-  GROUP BY si.shipment_id
-) cargo
-  ON cargo.shipment_id = s.id
+    FROM shipment_items si
 
-GROUP BY
-  s.id,
-  s.shipment_number,
-  s.transfer_request_id,
-  s.source_storage_point_id,
-  s.destination_storage_point_id,
-  s.trip_id,
-  s.status,
-  s.created_by,
-  s.created_at,
-  cargo.loaded_quantity,
-  cargo.unloaded_quantity,
-  cargo.received_quantity,
-  cargo.returned_quantity,
-  cargo.lost_quantity,
-  cargo.written_off_quantity,
-  cargo.transferred_quantity,
-  cargo.unresolved_quantity;
+    LEFT JOIN shipment_cargo_operations co
+        ON co.shipment_item_id = si.id
+
+    WHERE si.shipment_id = s.id
+) cargo ON TRUE;
 
 
 -- =========================================================
@@ -227,53 +270,126 @@ GROUP BY
 
 CREATE OR REPLACE VIEW v_trip_overview AS
 SELECT
-  t.id,
-  t.trip_number,
-  t.vehicle_id,
-  t.driver_id,
-  t.status,
-  t.planned_departure_at,
-  t.actual_departure_at,
-  t.completed_at,
-  t.route_version,
-  t.created_at,
+    t.id,
+    t.trip_number,
 
-  COUNT(DISTINCT ts.id) AS stop_count,
+    t.vehicle_id,
+    v.registration_number,
 
-  COUNT(DISTINCT ts.id) FILTER (
-    WHERE ts.actual_arrival_at IS NOT NULL
-  ) AS arrived_stop_count,
+    t.driver_id,
+    driver.first_name AS driver_first_name,
+    driver.last_name AS driver_last_name,
 
-  COUNT(DISTINCT ts.id) FILTER (
-    WHERE ts.actual_departure_at IS NOT NULL
-  ) AS departed_stop_count,
+    t.status,
 
-  COUNT(DISTINCT s.id) AS shipment_count,
+    t.planned_departure_at,
+    t.actual_departure_at,
+    t.completed_at,
+    t.cancelled_at,
 
-  COUNT(DISTINCT ti.id) AS incident_count
+    t.route_version,
+    t.created_at,
+
+    COALESCE(stops.stop_count, 0)
+        AS stop_count,
+
+    COALESCE(stops.arrived_stop_count, 0)
+        AS arrived_stop_count,
+
+    COALESCE(stops.departed_stop_count, 0)
+        AS departed_stop_count,
+
+    COALESCE(shipments.shipment_count, 0)
+        AS shipment_count,
+
+    COALESCE(shipments.unresolved_cargo_quantity, 0)
+        AS unresolved_cargo_quantity,
+
+    COALESCE(incidents.incident_count, 0)
+        AS incident_count,
+
+    COALESCE(incidents.accident_count, 0)
+        AS accident_count
 
 FROM trips t
 
-LEFT JOIN trip_stops ts
-  ON ts.trip_id = t.id
+JOIN vehicles v
+    ON v.id = t.vehicle_id
 
-LEFT JOIN shipments s
-  ON s.trip_id = t.id
+JOIN employees driver
+    ON driver.id = t.driver_id
 
-LEFT JOIN trip_incidents ti
-  ON ti.trip_id = t.id
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*) AS stop_count,
 
-GROUP BY
-  t.id,
-  t.trip_number,
-  t.vehicle_id,
-  t.driver_id,
-  t.status,
-  t.planned_departure_at,
-  t.actual_departure_at,
-  t.completed_at,
-  t.route_version,
-  t.created_at;
+        COUNT(*) FILTER (
+            WHERE ts.actual_arrival_at IS NOT NULL
+        ) AS arrived_stop_count,
+
+        COUNT(*) FILTER (
+            WHERE ts.actual_departure_at IS NOT NULL
+        ) AS departed_stop_count
+
+    FROM trip_stops ts
+    WHERE ts.trip_id = t.id
+) stops ON TRUE
+
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*) AS shipment_count,
+
+        COALESCE(
+            SUM(cargo.unresolved_quantity),
+            0
+        ) AS unresolved_cargo_quantity
+
+    FROM shipments s
+
+    LEFT JOIN LATERAL (
+        SELECT
+            COALESCE(
+                SUM(co.quantity) FILTER (
+                    WHERE co.operation_type = 'load'
+                ),
+                0
+            )
+            -
+            COALESCE(
+                SUM(co.quantity) FILTER (
+                    WHERE co.operation_type IN (
+                        'unload_before_departure',
+                        'receive',
+                        'return',
+                        'loss',
+                        'writeoff'
+                    )
+                ),
+                0
+            ) AS unresolved_quantity
+
+        FROM shipment_items si
+
+        LEFT JOIN shipment_cargo_operations co
+            ON co.shipment_item_id = si.id
+
+        WHERE si.shipment_id = s.id
+    ) cargo ON TRUE
+
+    WHERE s.trip_id = t.id
+) shipments ON TRUE
+
+LEFT JOIN LATERAL (
+    SELECT
+        COUNT(*) AS incident_count,
+
+        COUNT(*) FILTER (
+            WHERE ti.incident_type = 'accident'
+        ) AS accident_count
+
+    FROM trip_incidents ti
+    WHERE ti.trip_id = t.id
+) incidents ON TRUE;
 
 
 -- =========================================================
@@ -281,110 +397,156 @@ GROUP BY
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_trip_cargo_utilization AS
+WITH item_operations AS (
+    SELECT
+        s.trip_id,
+        si.id AS shipment_item_id,
+        si.product_id,
+
+        (
+            COALESCE(
+                SUM(co.quantity) FILTER (
+                    WHERE co.operation_type = 'load'
+                ),
+                0
+            )
+            -
+            COALESCE(
+                SUM(co.quantity) FILTER (
+                    WHERE co.operation_type IN (
+                        'unload_before_departure',
+                        'receive',
+                        'return',
+                        'loss',
+                        'writeoff'
+                    )
+                ),
+                0
+            )
+        ) AS onboard_quantity
+
+    FROM shipments s
+
+    JOIN shipment_items si
+        ON si.shipment_id = s.id
+
+    LEFT JOIN shipment_cargo_operations co
+        ON co.shipment_item_id = si.id
+
+    WHERE s.trip_id IS NOT NULL
+
+    GROUP BY
+        s.trip_id,
+        si.id,
+        si.product_id
+),
+
+trip_cargo AS (
+    SELECT
+        io.trip_id,
+
+        SUM(
+            io.onboard_quantity * p.weight_kg
+        ) FILTER (
+            WHERE p.weight_kg IS NOT NULL
+        ) AS known_weight_kg,
+
+        SUM(
+            io.onboard_quantity * p.volume_m3
+        ) FILTER (
+            WHERE p.volume_m3 IS NOT NULL
+        ) AS known_volume_m3,
+
+        BOOL_OR(
+            io.onboard_quantity > 0
+            AND p.weight_kg IS NULL
+        ) AS has_unknown_weight,
+
+        BOOL_OR(
+            io.onboard_quantity > 0
+            AND p.volume_m3 IS NULL
+        ) AS has_unknown_volume,
+
+        COALESCE(
+            SUM(io.onboard_quantity),
+            0
+        ) AS onboard_quantity
+
+    FROM item_operations io
+
+    JOIN products p
+        ON p.id = io.product_id
+
+    GROUP BY io.trip_id
+)
+
 SELECT
-  t.id AS trip_id,
-  t.trip_number,
-  t.status AS trip_status,
+    t.id AS trip_id,
+    t.trip_number,
+    t.status AS trip_status,
 
-  v.id AS vehicle_id,
-  v.registration_number,
+    v.id AS vehicle_id,
+    v.registration_number,
 
-  v.max_weight_kg,
-  v.max_volume_m3,
+    v.max_weight_kg,
+    v.max_volume_m3,
 
-  COALESCE(cargo.loaded_weight_kg, 0)
-    AS loaded_weight_kg,
+    CASE
+        WHEN COALESCE(cargo.has_unknown_weight, FALSE)
+            THEN NULL
+        ELSE COALESCE(cargo.known_weight_kg, 0)
+    END AS loaded_weight_kg,
 
-  COALESCE(cargo.loaded_volume_m3, 0)
-    AS loaded_volume_m3,
+    CASE
+        WHEN COALESCE(cargo.has_unknown_volume, FALSE)
+            THEN NULL
+        ELSE COALESCE(cargo.known_volume_m3, 0)
+    END AS loaded_volume_m3,
 
-  CASE
-    WHEN v.max_weight_kg IS NULL
-      OR v.max_weight_kg <= 0
-    THEN NULL
-    ELSE ROUND(
-      COALESCE(cargo.loaded_weight_kg, 0)
-      / v.max_weight_kg * 100,
-      2
-    )
-  END AS weight_utilization_percent,
+    COALESCE(cargo.onboard_quantity, 0)
+        AS onboard_quantity,
 
-  CASE
-    WHEN v.max_volume_m3 IS NULL
-      OR v.max_volume_m3 <= 0
-    THEN NULL
-    ELSE ROUND(
-      COALESCE(cargo.loaded_volume_m3, 0)
-      / v.max_volume_m3 * 100,
-      2
-    )
-  END AS volume_utilization_percent
+    COALESCE(cargo.has_unknown_weight, FALSE)
+        AS has_unknown_weight,
+
+    COALESCE(cargo.has_unknown_volume, FALSE)
+        AS has_unknown_volume,
+
+    CASE
+        WHEN COALESCE(cargo.has_unknown_weight, FALSE)
+            THEN NULL
+
+        WHEN v.max_weight_kg <= 0
+            THEN NULL
+
+        ELSE ROUND(
+            COALESCE(cargo.known_weight_kg, 0)
+            / v.max_weight_kg * 100,
+            2
+        )
+    END AS weight_utilization_percent,
+
+    CASE
+        WHEN COALESCE(cargo.has_unknown_volume, FALSE)
+            THEN NULL
+
+        WHEN v.max_volume_m3 <= 0
+            THEN NULL
+
+        ELSE ROUND(
+            COALESCE(cargo.known_volume_m3, 0)
+            / v.max_volume_m3 * 100,
+            2
+        )
+    END AS volume_utilization_percent
 
 FROM trips t
 
 JOIN vehicles v
-  ON v.id = t.vehicle_id
+    ON v.id = t.vehicle_id
 
-LEFT JOIN (
-  SELECT
-    s.trip_id,
-
-    SUM(
-      (
-        CASE
-          WHEN co.operation_type = 'load'
-            THEN co.quantity
-          WHEN co.operation_type IN (
-            'unload_before_departure',
-            'receive',
-            'return',
-            'loss',
-            'writeoff'
-          )
-            THEN -co.quantity
-          ELSE 0
-        END
-      ) * p.weight_kg
-    ) FILTER (
-      WHERE p.weight_kg IS NOT NULL
-    ) AS loaded_weight_kg,
-
-    SUM(
-      (
-        CASE
-          WHEN co.operation_type = 'load'
-            THEN co.quantity
-          WHEN co.operation_type IN (
-            'unload_before_departure',
-            'receive',
-            'return',
-            'loss',
-            'writeoff'
-          )
-            THEN -co.quantity
-          ELSE 0
-        END
-      ) * p.volume_m3
-    ) FILTER (
-      WHERE p.volume_m3 IS NOT NULL
-    ) AS loaded_volume_m3
-
-  FROM shipments s
-
-  JOIN shipment_items si
-    ON si.shipment_id = s.id
-
-  JOIN products p
-    ON p.id = si.product_id
-
-  JOIN shipment_cargo_operations co
-    ON co.shipment_item_id = si.id
-
-  WHERE s.trip_id IS NOT NULL
-
-  GROUP BY s.trip_id
-) cargo
-  ON cargo.trip_id = t.id;
+LEFT JOIN trip_cargo cargo
+    ON cargo.trip_id = t.id;
 
 
 -- =========================================================
@@ -393,108 +555,109 @@ LEFT JOIN (
 
 CREATE OR REPLACE VIEW v_unresolved_shipment_cargo AS
 SELECT
-  si.id AS shipment_item_id,
-  si.shipment_id,
-  s.shipment_number,
-  s.trip_id,
-  s.status AS shipment_status,
+    si.id AS shipment_item_id,
 
-  si.product_id,
-  p.sku,
-  p.name AS product_name,
+    si.shipment_id,
+    s.shipment_number,
+    s.trip_id,
+    s.status AS shipment_status,
 
-  balance.loaded_quantity,
-  balance.unloaded_quantity,
-  balance.received_quantity,
-  balance.returned_quantity,
-  balance.lost_quantity,
-  balance.written_off_quantity,
-  balance.transferred_quantity,
-  balance.unresolved_quantity
+    si.product_id,
+    p.sku,
+    p.name AS product_name,
+
+    balance.loaded_quantity,
+    balance.unloaded_quantity,
+    balance.received_quantity,
+    balance.returned_quantity,
+    balance.lost_quantity,
+    balance.written_off_quantity,
+    balance.transferred_quantity,
+    balance.unresolved_quantity
 
 FROM shipment_items si
 
 JOIN shipments s
-  ON s.id = si.shipment_id
+    ON s.id = si.shipment_id
 
 JOIN products p
-  ON p.id = si.product_id
+    ON p.id = si.product_id
 
 CROSS JOIN LATERAL (
-  SELECT
-    COALESCE(
-      SUM(co.quantity) FILTER (
-        WHERE co.operation_type = 'load'
-      ),
-      0
-    ) AS loaded_quantity,
+    SELECT
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'load'
+            ),
+            0
+        ) AS loaded_quantity,
 
-    COALESCE(
-      SUM(co.quantity) FILTER (
-        WHERE co.operation_type = 'unload_before_departure'
-      ),
-      0
-    ) AS unloaded_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'unload_before_departure'
+            ),
+            0
+        ) AS unloaded_quantity,
 
-    COALESCE(
-      SUM(co.quantity) FILTER (
-        WHERE co.operation_type = 'receive'
-      ),
-      0
-    ) AS received_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'receive'
+            ),
+            0
+        ) AS received_quantity,
 
-    COALESCE(
-      SUM(co.quantity) FILTER (
-        WHERE co.operation_type = 'return'
-      ),
-      0
-    ) AS returned_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'return'
+            ),
+            0
+        ) AS returned_quantity,
 
-    COALESCE(
-      SUM(co.quantity) FILTER (
-        WHERE co.operation_type = 'loss'
-      ),
-      0
-    ) AS lost_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'loss'
+            ),
+            0
+        ) AS lost_quantity,
 
-    COALESCE(
-      SUM(co.quantity) FILTER (
-        WHERE co.operation_type = 'writeoff'
-      ),
-      0
-    ) AS written_off_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'writeoff'
+            ),
+            0
+        ) AS written_off_quantity,
 
-    COALESCE(
-      SUM(co.quantity) FILTER (
-        WHERE co.operation_type = 'responsibility_transfer'
-      ),
-      0
-    ) AS transferred_quantity,
+        COALESCE(
+            SUM(co.quantity) FILTER (
+                WHERE co.operation_type = 'responsibility_transfer'
+            ),
+            0
+        ) AS transferred_quantity,
 
-    (
-      COALESCE(
-        SUM(co.quantity) FILTER (
-          WHERE co.operation_type = 'load'
-        ),
-        0
-      )
-      -
-      COALESCE(
-        SUM(co.quantity) FILTER (
-          WHERE co.operation_type IN (
-            'unload_before_departure',
-            'receive',
-            'return',
-            'loss',
-            'writeoff'
-          )
-        ),
-        0
-      )
-    ) AS unresolved_quantity
+        (
+            COALESCE(
+                SUM(co.quantity) FILTER (
+                    WHERE co.operation_type = 'load'
+                ),
+                0
+            )
+            -
+            COALESCE(
+                SUM(co.quantity) FILTER (
+                    WHERE co.operation_type IN (
+                        'unload_before_departure',
+                        'receive',
+                        'return',
+                        'loss',
+                        'writeoff'
+                    )
+                ),
+                0
+            )
+        ) AS unresolved_quantity
 
-  FROM shipment_cargo_operations co
-  WHERE co.shipment_item_id = si.id
+    FROM shipment_cargo_operations co
+    WHERE co.shipment_item_id = si.id
 ) balance
 
 WHERE balance.unresolved_quantity > 0;
@@ -506,67 +669,88 @@ WHERE balance.unresolved_quantity > 0;
 
 CREATE OR REPLACE VIEW v_dashboard_summary AS
 SELECT
-  (
-    SELECT COUNT(*)
-    FROM transfer_requests
-    WHERE status = 'pending'
-  ) AS pending_transfer_requests,
+    (
+        SELECT COUNT(*)
+        FROM transfer_requests
+        WHERE status = 'draft'
+    ) AS draft_transfer_requests,
 
-  (
-    SELECT COUNT(*)
-    FROM transfer_requests
-    WHERE status = 'approved'
-  ) AS approved_transfer_requests,
+    (
+        SELECT COUNT(*)
+        FROM transfer_requests
+        WHERE status = 'pending'
+    ) AS pending_transfer_requests,
 
-  (
-    SELECT COUNT(*)
-    FROM transfer_requests
-    WHERE status = 'in_progress'
-  ) AS in_progress_transfer_requests,
+    (
+        SELECT COUNT(*)
+        FROM transfer_requests
+        WHERE status = 'approved'
+    ) AS approved_transfer_requests,
 
-  (
-    SELECT COUNT(*)
-    FROM shipments
-    WHERE status IN ('pending', 'in_transit')
-  ) AS active_shipments,
+    (
+        SELECT COUNT(*)
+        FROM transfer_requests
+        WHERE status = 'in_progress'
+    ) AS in_progress_transfer_requests,
 
-  (
-    SELECT COUNT(*)
-    FROM trips
-    WHERE status = 'planned'
-  ) AS planned_trips,
+    (
+        SELECT COUNT(*)
+        FROM transfer_requests
+        WHERE status = 'partially_fulfilled'
+    ) AS partially_fulfilled_transfer_requests,
 
-  (
-    SELECT COUNT(*)
-    FROM trips
-    WHERE status = 'ready'
-  ) AS ready_trips,
+    (
+        SELECT COUNT(*)
+        FROM shipments
+        WHERE status IN ('pending', 'in_transit')
+    ) AS active_shipments,
 
-  (
-    SELECT COUNT(*)
-    FROM trips
-    WHERE status = 'in_transit'
-  ) AS trips_in_transit,
+    (
+        SELECT COUNT(*)
+        FROM trips
+        WHERE status = 'planned'
+    ) AS planned_trips,
 
-  (
-    SELECT COUNT(*)
-    FROM trip_incidents
-    WHERE occurred_at >= NOW() - INTERVAL '24 hours'
-  ) AS incidents_last_24_hours,
+    (
+        SELECT COUNT(*)
+        FROM trips
+        WHERE status = 'ready'
+    ) AS ready_trips,
 
-  (
-    SELECT COUNT(*)
-    FROM v_unresolved_shipment_cargo
-  ) AS unresolved_cargo_items,
+    (
+        SELECT COUNT(*)
+        FROM trips
+        WHERE status = 'in_transit'
+    ) AS trips_in_transit,
 
-  (
-    SELECT COUNT(*)
-    FROM storage_points
-    WHERE status = 'unavailable'
-  ) AS unavailable_storage_points,
+    (
+        SELECT COUNT(*)
+        FROM trip_incidents
+        WHERE occurred_at >= NOW() - INTERVAL '24 hours'
+    ) AS incidents_last_24_hours,
 
-  (
-    SELECT COUNT(*)
-    FROM storage_points
-    WHERE status = 'closed'
-  ) AS closed_storage_points;
+    (
+        SELECT COUNT(*)
+        FROM trip_incidents
+        WHERE incident_type = 'accident'
+          AND occurred_at >= NOW() - INTERVAL '24 hours'
+    ) AS accidents_last_24_hours,
+
+    (
+        SELECT COUNT(*)
+        FROM v_unresolved_shipment_cargo
+    ) AS unresolved_cargo_items,
+
+    (
+        SELECT COUNT(*)
+        FROM storage_points
+        WHERE status = 'unavailable'
+    ) AS unavailable_storage_points,
+
+    (
+        SELECT COUNT(*)
+        FROM storage_points
+        WHERE status = 'closed'
+    ) AS closed_storage_points;
+
+COMMIT;
