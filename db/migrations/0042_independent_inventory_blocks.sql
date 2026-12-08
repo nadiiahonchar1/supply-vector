@@ -1,3 +1,6 @@
+
+BEGIN;
+
 -- =========================================================
 -- 1. REQUIRE OPERATION KEYS FOR NEW INVENTORY BLOCKS
 -- =========================================================
@@ -41,6 +44,16 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_BLOCK_COMMENT_TOO_LONG';
     END IF;
 
+    IF NOT EXISTS (
+        SELECT 1
+        FROM users
+        WHERE id = NEW.created_by
+          AND is_active = TRUE
+          AND deleted_at IS NULL
+    ) THEN
+        RAISE EXCEPTION 'ACTIVE_USER_REQUIRED';
+    END IF;
+
     RETURN NEW;
 END;
 $$;
@@ -78,7 +91,8 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_BLOCK_METADATA_IS_IMMUTABLE';
     END IF;
 
-    IF NEW.unblocked_quantity < OLD.unblocked_quantity
+    IF NEW.unblocked_quantity IS NULL
+       OR NEW.unblocked_quantity < OLD.unblocked_quantity
        OR NEW.unblocked_quantity > NEW.initial_quantity THEN
         RAISE EXCEPTION 'INVALID_INVENTORY_BLOCK_RELEASE_QUANTITY';
     END IF;
@@ -144,6 +158,16 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_BLOCK_MOVEMENT_ACTOR_REQUIRED';
     END IF;
 
+    IF NOT EXISTS (
+        SELECT 1
+        FROM users
+        WHERE id = NEW.created_by
+          AND is_active = TRUE
+          AND deleted_at IS NULL
+    ) THEN
+        RAISE EXCEPTION 'ACTIVE_USER_REQUIRED';
+    END IF;
+
     IF NEW.operation_key IS NULL THEN
         RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
     END IF;
@@ -154,6 +178,10 @@ BEGIN
 
     IF NEW.reason IS NULL OR BTRIM(NEW.reason) = '' THEN
         RAISE EXCEPTION 'INVENTORY_BLOCK_MOVEMENT_REASON_REQUIRED';
+    END IF;
+
+    IF NEW.reference_type IS DISTINCT FROM 'inventory_block' THEN
+        RAISE EXCEPTION 'INVALID_INVENTORY_BLOCK_MOVEMENT_REFERENCE';
     END IF;
 
     SELECT
@@ -173,8 +201,7 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_BLOCK_NOT_FOUND';
     END IF;
 
-    IF NEW.reference_type IS DISTINCT FROM 'inventory_block'
-       OR NEW.reference_id IS DISTINCT FROM v_block.id THEN
+    IF NEW.reference_id IS DISTINCT FROM v_block.id THEN
         RAISE EXCEPTION 'INVALID_INVENTORY_BLOCK_MOVEMENT_REFERENCE';
     END IF;
 
@@ -285,21 +312,27 @@ BEGIN
     IF v_block.operation_key IS NOT NULL THEN
 
         IF v_block_movement_count <> 1 THEN
-            RAISE EXCEPTION 'INVENTORY_BLOCK_PRIMARY_MOVEMENT_MISSING_OR_DUPLICATED';
+            RAISE EXCEPTION
+                'INVENTORY_BLOCK_PRIMARY_MOVEMENT_MISSING_OR_DUPLICATED';
         END IF;
 
         IF v_block_movement_quantity <> v_block.initial_quantity THEN
-            RAISE EXCEPTION 'INVENTORY_BLOCK_JOURNAL_INITIAL_QUANTITY_MISMATCH';
+            RAISE EXCEPTION
+                'INVENTORY_BLOCK_JOURNAL_INITIAL_QUANTITY_MISMATCH';
         END IF;
 
         IF v_unblock_movement_quantity <> v_block.unblocked_quantity THEN
-            RAISE EXCEPTION 'INVENTORY_BLOCK_JOURNAL_UNBLOCK_QUANTITY_MISMATCH';
+            RAISE EXCEPTION
+                'INVENTORY_BLOCK_JOURNAL_UNBLOCK_QUANTITY_MISMATCH';
         END IF;
 
     ELSE
 
+        -- Legacy records are allowed to have no initial journal
+        -- entry, but their journal cannot exceed their balance.
         IF v_unblock_movement_quantity > v_block.unblocked_quantity THEN
-            RAISE EXCEPTION 'LEGACY_INVENTORY_BLOCK_JOURNAL_EXCEEDS_BALANCE';
+            RAISE EXCEPTION
+                'LEGACY_INVENTORY_BLOCK_JOURNAL_EXCEEDS_BALANCE';
         END IF;
 
     END IF;
@@ -354,3 +387,110 @@ SELECT
 FROM inventory_blocks b
 
 WHERE b.initial_quantity > b.unblocked_quantity;
+
+
+-- =========================================================
+-- 7. INVENTORY BLOCK JOURNAL INTEGRITY
+-- =========================================================
+
+CREATE OR REPLACE VIEW v_inventory_block_journal_integrity AS
+SELECT
+    b.id AS inventory_block_id,
+    b.inventory_id,
+
+    b.operation_key,
+    b.initial_quantity,
+    b.unblocked_quantity,
+
+    COALESCE(
+        SUM(m.quantity) FILTER (
+            WHERE m.movement_type = 'block'
+        ),
+        0
+    ) AS journal_blocked_quantity,
+
+    COALESCE(
+        SUM(m.quantity) FILTER (
+            WHERE m.movement_type = 'unblock'
+        ),
+        0
+    ) AS journal_unblocked_quantity,
+
+    COUNT(*) FILTER (
+        WHERE m.movement_type = 'block'
+    ) AS block_movement_count,
+
+    COUNT(*) FILTER (
+        WHERE m.movement_type = 'unblock'
+    ) AS unblock_movement_count,
+
+    CASE
+        WHEN b.operation_key IS NOT NULL
+         AND COUNT(*) FILTER (
+             WHERE m.movement_type = 'block'
+         ) <> 1
+            THEN FALSE
+
+        WHEN b.operation_key IS NOT NULL
+         AND COALESCE(
+             SUM(m.quantity) FILTER (
+                 WHERE m.movement_type = 'block'
+             ),
+             0
+         ) <> b.initial_quantity
+            THEN FALSE
+
+        WHEN COALESCE(
+             SUM(m.quantity) FILTER (
+                 WHERE m.movement_type = 'unblock'
+             ),
+             0
+         ) <> b.unblocked_quantity
+            THEN FALSE
+
+        ELSE TRUE
+    END AS is_valid
+
+FROM inventory_blocks b
+
+LEFT JOIN inventory_block_movements m
+    ON m.block_id = b.id
+
+GROUP BY
+    b.id,
+    b.inventory_id,
+    b.operation_key,
+    b.initial_quantity,
+    b.unblocked_quantity;
+
+
+-- =========================================================
+-- 8. INVENTORY BLOCK INTEGRITY ISSUES
+-- =========================================================
+
+CREATE OR REPLACE VIEW v_inventory_block_integrity_issues AS
+SELECT
+    j.*,
+
+    CASE
+        WHEN j.block_movement_count = 0
+            THEN 'initial_block_movement_missing'
+
+        WHEN j.block_movement_count > 1
+            THEN 'duplicate_initial_block_movement'
+
+        WHEN j.journal_blocked_quantity <> j.initial_quantity
+            THEN 'initial_block_quantity_mismatch'
+
+        WHEN j.journal_unblocked_quantity <> j.unblocked_quantity
+            THEN 'unblock_quantity_mismatch'
+
+        ELSE 'unknown_integrity_issue'
+    END AS issue_type
+
+FROM v_inventory_block_journal_integrity j
+
+WHERE j.is_valid = FALSE;
+
+
+COMMIT;
