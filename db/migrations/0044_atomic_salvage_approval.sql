@@ -1,3 +1,6 @@
+
+BEGIN;
+
 -- =========================================================
 -- 1. VALIDATE INVENTORY RESERVATION SOURCE
 -- =========================================================
@@ -17,8 +20,9 @@ BEGIN
         RAISE EXCEPTION 'INVENTORY_RESERVATION_CANNOT_BE_DELETED';
     END IF;
 
-    IF NEW.transfer_request_source_id IS NULL THEN
-        RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_REQUIRED';
+    IF NEW.transfer_request_source_id IS NULL
+       OR NEW.inventory_id IS NULL THEN
+        RAISE EXCEPTION 'RESERVATION_SOURCE_REQUIRED';
     END IF;
 
     IF NEW.reserved_quantity IS NULL
@@ -26,12 +30,33 @@ BEGIN
         RAISE EXCEPTION 'INVALID_RESERVATION_QUANTITY';
     END IF;
 
+    IF NEW.consumed_quantity < 0
+       OR NEW.released_quantity < 0
+       OR NEW.consumed_quantity + NEW.released_quantity
+          > NEW.reserved_quantity THEN
+        RAISE EXCEPTION 'INVALID_RESERVATION_BALANCE';
+    END IF;
+
     IF TG_OP = 'INSERT'
        AND (
-           COALESCE(NEW.consumed_quantity, 0) <> 0
-           OR COALESCE(NEW.released_quantity, 0) <> 0
+           NEW.consumed_quantity <> 0
+           OR NEW.released_quantity <> 0
        ) THEN
         RAISE EXCEPTION 'NEW_RESERVATION_COUNTERS_MUST_BE_ZERO';
+    END IF;
+
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.inventory_id IS DISTINCT FROM OLD.inventory_id
+           OR NEW.transfer_request_source_id
+              IS DISTINCT FROM OLD.transfer_request_source_id THEN
+            RAISE EXCEPTION 'RESERVATION_IDENTITY_IMMUTABLE';
+        END IF;
+
+        IF NEW.reserved_quantity < OLD.reserved_quantity
+           OR NEW.consumed_quantity < OLD.consumed_quantity
+           OR NEW.released_quantity < OLD.released_quantity THEN
+            RAISE EXCEPTION 'RESERVATION_COUNTERS_CANNOT_DECREASE';
+        END IF;
     END IF;
 
     SELECT
@@ -50,9 +75,9 @@ BEGIN
     INTO v_source
     FROM transfer_request_sources trs
     JOIN transfer_request_items tri
-        ON tri.id = trs.transfer_request_item_id
+      ON tri.id = trs.transfer_request_item_id
     JOIN transfer_requests tr
-        ON tr.id = tri.transfer_request_id
+      ON tr.id = tri.transfer_request_id
     WHERE trs.id = NEW.transfer_request_source_id
     FOR KEY SHARE OF trs, tri, tr;
 
@@ -69,7 +94,10 @@ BEGIN
     END IF;
 
     SELECT COALESCE(
-        SUM(r.reserved_quantity::BIGINT - r.released_quantity::BIGINT),
+        SUM(
+            r.reserved_quantity::BIGINT
+            - r.released_quantity::BIGINT
+        ),
         0
     )
     INTO v_source_reserved
@@ -77,7 +105,8 @@ BEGIN
     WHERE r.transfer_request_source_id = NEW.transfer_request_source_id
       AND (TG_OP = 'INSERT' OR r.id <> NEW.id);
 
-    v_source_reserved := v_source_reserved
+    v_source_reserved :=
+        v_source_reserved
         + NEW.reserved_quantity::BIGINT
         - NEW.released_quantity::BIGINT;
 
@@ -138,7 +167,6 @@ BEGIN
 
         SELECT
             cb.id,
-            cb.closure_id,
             cb.storage_point_id,
             cb.product_id,
             cb.inventory_id,
@@ -154,7 +182,8 @@ BEGIN
             RAISE EXCEPTION 'CLOSURE_BLOCK_NOT_FOUND';
         END IF;
 
-        IF v_closure.closure_id
+        -- The request field now references a closure cycle.
+        IF v_closure.closure_cycle_id
                IS DISTINCT FROM v_source.storage_point_closure_id
            OR v_closure.storage_point_id
                IS DISTINCT FROM v_source.source_storage_point_id
@@ -167,8 +196,7 @@ BEGIN
         END IF;
 
         IF v_closure.initial_quantity <= v_closure.released_quantity THEN
-            RAISE EXCEPTION
-                'CLOSURE_BLOCK_HAS_NO_REMAINING_QUANTITY';
+            RAISE EXCEPTION 'CLOSURE_BLOCK_HAS_NO_REMAINING_QUANTITY';
         END IF;
 
         IF NOT EXISTS (
@@ -202,9 +230,8 @@ BEGIN
            OR v_inspection.suitable_quantity < 0
            OR v_inspection.inspected_quantity IS NULL
            OR v_inspection.suitable_quantity
-                > v_inspection.inspected_quantity THEN
-            RAISE EXCEPTION
-                'INVALID_INSPECTION_SUITABLE_QUANTITY';
+              > v_inspection.inspected_quantity THEN
+            RAISE EXCEPTION 'INVALID_INSPECTION_SUITABLE_QUANTITY';
         END IF;
 
         IF NOT EXISTS (
@@ -223,7 +250,6 @@ BEGIN
     RETURN NEW;
 END;
 $$;
-
 
 DROP TRIGGER IF EXISTS a_inventory_reservation_source_guard
 ON inventory_reservations;
@@ -253,7 +279,6 @@ DECLARE
     v_old_remaining BIGINT;
 
     v_other_reserved BIGINT;
-    v_independent_blocked BIGINT;
     v_closure_blocked BIGINT;
 
     v_block_committed BIGINT;
@@ -263,17 +288,6 @@ DECLARE
     v_new_committed BIGINT;
     v_old_committed BIGINT;
 BEGIN
-    IF TG_OP = 'UPDATE'
-       AND OLD.inventory_id IS DISTINCT FROM NEW.inventory_id THEN
-        RAISE EXCEPTION 'RESERVATION_INVENTORY_CANNOT_CHANGE';
-    END IF;
-
-    IF TG_OP = 'UPDATE'
-       AND OLD.transfer_request_source_id
-           IS DISTINCT FROM NEW.transfer_request_source_id THEN
-        RAISE EXCEPTION 'RESERVATION_SOURCE_IMMUTABLE';
-    END IF;
-
     SELECT
         i.id,
         i.storage_point_id,
@@ -285,7 +299,7 @@ BEGIN
     INTO v_inventory
     FROM inventory i
     JOIN storage_points sp
-        ON sp.id = i.storage_point_id
+      ON sp.id = i.storage_point_id
     WHERE i.id = NEW.inventory_id
     FOR UPDATE OF i, sp;
 
@@ -307,14 +321,6 @@ BEGIN
     END IF;
 
     IF TG_OP = 'UPDATE' THEN
-
-        IF NEW.reserved_quantity < OLD.reserved_quantity
-           OR NEW.consumed_quantity < OLD.consumed_quantity
-           OR NEW.released_quantity < OLD.released_quantity THEN
-            RAISE EXCEPTION
-                'RESERVATION_COUNTERS_CANNOT_DECREASE';
-        END IF;
-
         v_old_remaining :=
             OLD.reserved_quantity::BIGINT
             - OLD.consumed_quantity::BIGINT
@@ -323,7 +329,6 @@ BEGIN
         v_old_committed :=
             OLD.reserved_quantity::BIGINT
             - OLD.released_quantity::BIGINT;
-
     ELSE
         v_old_remaining := 0;
         v_old_committed := 0;
@@ -340,22 +345,7 @@ BEGIN
     INTO v_other_reserved
     FROM inventory_reservations r
     WHERE r.inventory_id = NEW.inventory_id
-      AND (
-          TG_OP = 'INSERT'
-          OR r.id <> NEW.id
-      );
-
-    SELECT COALESCE(
-        SUM(
-            b.initial_quantity::BIGINT
-            - b.unblocked_quantity::BIGINT
-        ),
-        0
-    )
-    INTO v_independent_blocked
-    FROM inventory_blocks b
-    WHERE b.inventory_id = NEW.inventory_id
-      AND b.initial_quantity > b.unblocked_quantity;
+      AND (TG_OP = 'INSERT' OR r.id <> NEW.id);
 
     IF v_inventory.storage_point_status = 'closed' THEN
 
@@ -367,9 +357,9 @@ BEGIN
         INTO v_source
         FROM transfer_request_sources trs
         JOIN transfer_request_items tri
-            ON tri.id = trs.transfer_request_item_id
+          ON tri.id = trs.transfer_request_item_id
         JOIN transfer_requests tr
-            ON tr.id = tri.transfer_request_id
+          ON tr.id = tri.transfer_request_id
         WHERE trs.id = NEW.transfer_request_source_id
           AND trs.is_active = TRUE
         FOR KEY SHARE OF trs, tri, tr;
@@ -437,12 +427,9 @@ BEGIN
         INTO v_block_committed
         FROM inventory_reservations r
         JOIN transfer_request_sources trs
-            ON trs.id = r.transfer_request_source_id
+          ON trs.id = r.transfer_request_source_id
         WHERE trs.closure_block_id = v_closure.id
-          AND (
-              TG_OP = 'INSERT'
-              OR r.id <> NEW.id
-          );
+          AND (TG_OP = 'INSERT' OR r.id <> NEW.id);
 
         SELECT COALESCE(
             SUM(
@@ -454,12 +441,9 @@ BEGIN
         INTO v_inspection_committed
         FROM inventory_reservations r
         JOIN transfer_request_sources trs
-            ON trs.id = r.transfer_request_source_id
+          ON trs.id = r.transfer_request_source_id
         WHERE trs.closure_inspection_id = v_inspection.id
-          AND (
-              TG_OP = 'INSERT'
-              OR r.id <> NEW.id
-          );
+          AND (TG_OP = 'INSERT' OR r.id <> NEW.id);
 
         SELECT COALESCE(SUM(m.quantity), 0)
         INTO v_inspection_released
@@ -468,31 +452,21 @@ BEGIN
           AND m.movement_type = 'release';
 
         v_block_committed :=
-            v_block_committed + v_new_committed;
+            v_block_committed + v_new_committed - v_old_committed;
 
         v_inspection_committed :=
-            v_inspection_committed + v_new_committed;
+            v_inspection_committed + v_new_committed - v_old_committed;
 
-        IF TG_OP = 'UPDATE' THEN
-            v_block_committed :=
-                v_block_committed - v_old_committed;
-
-            v_inspection_committed :=
-                v_inspection_committed - v_old_committed;
+        IF v_block_committed >
+           v_closure.initial_quantity::BIGINT
+           - v_closure.released_quantity::BIGINT THEN
+            RAISE EXCEPTION 'INSUFFICIENT_CLOSURE_BLOCK_QUANTITY';
         END IF;
 
-        IF v_block_committed
-           > v_closure.initial_quantity::BIGINT
-             - v_closure.released_quantity::BIGINT THEN
-            RAISE EXCEPTION
-                'INSUFFICIENT_CLOSURE_BLOCK_QUANTITY';
-        END IF;
-
-        IF v_inspection_committed
-           > v_inspection.suitable_quantity::BIGINT
-             - v_inspection_released THEN
-            RAISE EXCEPTION
-                'INSUFFICIENT_INSPECTED_SALVAGE_QUANTITY';
+        IF v_inspection_committed >
+           v_inspection.suitable_quantity::BIGINT
+           - v_inspection_released THEN
+            RAISE EXCEPTION 'INSUFFICIENT_INSPECTED_SALVAGE_QUANTITY';
         END IF;
 
         RETURN NEW;
@@ -504,11 +478,12 @@ BEGIN
             v_inventory.product_id
         );
 
-    IF v_other_reserved + v_new_remaining
-       > v_inventory.quantity::BIGINT
-         - v_inventory.blocked_quantity::BIGINT
-         - v_independent_blocked
-         - v_closure_blocked THEN
+    -- inventory.blocked_quantity already includes independent
+    -- inventory_blocks. Do not subtract those blocks again.
+    IF v_other_reserved + v_new_remaining >
+       v_inventory.quantity::BIGINT
+       - v_inventory.blocked_quantity::BIGINT
+       - v_closure_blocked THEN
         RAISE EXCEPTION
             'INSUFFICIENT_EFFECTIVE_INVENTORY_FOR_RESERVATION';
     END IF;
@@ -517,9 +492,18 @@ BEGIN
 END;
 $$;
 
+DROP TRIGGER IF EXISTS inventory_reservation_closure_guard
+ON inventory_reservations;
+
+CREATE TRIGGER inventory_reservation_closure_guard
+BEFORE INSERT OR UPDATE
+ON inventory_reservations
+FOR EACH ROW
+EXECUTE FUNCTION validate_inventory_reservation_closure();
+
 
 -- =========================================================
--- 3. RESERVE INVENTORY FOR TRANSFER REQUEST SOURCES
+-- 3. RESERVE INVENTORY
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION reserve_inventory(
@@ -532,27 +516,23 @@ RETURNS UUID
 LANGUAGE plpgsql
 AS $$
 DECLARE
+    v_request RECORD;
     v_source RECORD;
     v_inventory RECORD;
     v_reservation RECORD;
     v_existing RECORD;
-    v_request_id UUID;
 
     v_reserved_for_source BIGINT;
     v_available_quantity BIGINT;
-    v_independent_blocked BIGINT;
     v_closure_blocked BIGINT;
+    v_reservation_id UUID;
 BEGIN
-    IF p_quantity IS NULL OR p_quantity <= 0 THEN
-        RAISE EXCEPTION 'INVALID_QUANTITY';
-    END IF;
-
-    IF p_operation_key IS NULL THEN
-        RAISE EXCEPTION 'IDEMPOTENCY_KEY_REQUIRED';
-    END IF;
-
-    IF p_user_id IS NULL THEN
-        RAISE EXCEPTION 'ACTOR_REQUIRED';
+    IF p_transfer_request_source_id IS NULL
+       OR p_quantity IS NULL
+       OR p_quantity <= 0
+       OR p_user_id IS NULL
+       OR p_operation_key IS NULL THEN
+        RAISE EXCEPTION 'INVALID_RESERVATION_ARGUMENTS';
     END IF;
 
     PERFORM pg_advisory_xact_lock(
@@ -568,9 +548,9 @@ BEGIN
         IF v_existing.movement_type <> 'reserve'
            OR v_existing.quantity <> p_quantity
            OR v_existing.reference_type
-                IS DISTINCT FROM 'transfer_request_source'
+              IS DISTINCT FROM 'transfer_request_source'
            OR v_existing.reference_id
-                IS DISTINCT FROM p_transfer_request_source_id
+              IS DISTINCT FROM p_transfer_request_source_id
            OR v_existing.created_by <> p_user_id THEN
             RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED';
         END IF;
@@ -578,13 +558,14 @@ BEGIN
         RETURN v_existing.reservation_id;
     END IF;
 
-    SELECT tr.id
-    INTO v_request_id
+    -- Request first.
+    SELECT tr.*
+    INTO v_request
     FROM transfer_requests tr
     JOIN transfer_request_items tri
-        ON tri.transfer_request_id = tr.id
+      ON tri.transfer_request_id = tr.id
     JOIN transfer_request_sources trs
-        ON trs.transfer_request_item_id = tri.id
+      ON trs.transfer_request_item_id = tri.id
     WHERE trs.id = p_transfer_request_source_id
     FOR UPDATE OF tr;
 
@@ -592,6 +573,7 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_NOT_FOUND';
     END IF;
 
+    -- Then source allocation.
     SELECT
         trs.id,
         trs.transfer_request_item_id,
@@ -603,22 +585,19 @@ BEGIN
         tri.product_id,
         tr.status AS request_status,
         tr.request_type,
-        tr.destination_storage_point_id
+        tr.destination_storage_point_id,
+        tr.storage_point_closure_id
     INTO v_source
     FROM transfer_request_sources trs
     JOIN transfer_request_items tri
-        ON tri.id = trs.transfer_request_item_id
+      ON tri.id = trs.transfer_request_item_id
     JOIN transfer_requests tr
-        ON tr.id = tri.transfer_request_id
+      ON tr.id = tri.transfer_request_id
     WHERE trs.id = p_transfer_request_source_id
-      AND tr.id = v_request_id
+      AND tr.id = v_request.id
     FOR UPDATE OF trs;
 
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_NOT_FOUND';
-    END IF;
-
-    IF NOT v_source.is_active THEN
+    IF NOT FOUND OR NOT v_source.is_active THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_SOURCE_INACTIVE';
     END IF;
 
@@ -626,9 +605,19 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_RESERVABLE';
     END IF;
 
-    IF v_source.source_storage_point_id
-       = v_source.destination_storage_point_id THEN
+    IF v_source.source_storage_point_id =
+       v_source.destination_storage_point_id THEN
         RAISE EXCEPTION 'SOURCE_EQUALS_DESTINATION';
+    END IF;
+
+    -- Point before inventory.
+    PERFORM 1
+    FROM storage_points
+    WHERE id = v_source.source_storage_point_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'STORAGE_POINT_NOT_FOUND';
     END IF;
 
     SELECT
@@ -642,10 +631,10 @@ BEGIN
     INTO v_inventory
     FROM inventory i
     JOIN storage_points sp
-        ON sp.id = i.storage_point_id
+      ON sp.id = i.storage_point_id
     WHERE i.storage_point_id = v_source.source_storage_point_id
       AND i.product_id = v_source.product_id
-    FOR UPDATE OF i, sp;
+    FOR UPDATE OF i;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION 'INVENTORY_RECORD_NOT_FOUND';
@@ -671,24 +660,12 @@ BEGIN
     FROM inventory_reservations ir
     WHERE ir.transfer_request_source_id = p_transfer_request_source_id;
 
-    IF v_reserved_for_source + p_quantity
-       > v_source.allocated_quantity THEN
+    IF v_reserved_for_source + p_quantity >
+       v_source.allocated_quantity THEN
         RAISE EXCEPTION 'RESERVATION_EXCEEDS_SOURCE_ALLOCATION';
     END IF;
 
     IF v_inventory.storage_point_status <> 'closed' THEN
-
-        SELECT COALESCE(
-            SUM(
-                b.initial_quantity::BIGINT
-                - b.unblocked_quantity::BIGINT
-            ),
-            0
-        )
-        INTO v_independent_blocked
-        FROM inventory_blocks b
-        WHERE b.inventory_id = v_inventory.id
-          AND b.initial_quantity > b.unblocked_quantity;
 
         v_closure_blocked :=
             get_storage_point_closure_blocked_quantity(
@@ -696,15 +673,21 @@ BEGIN
                 v_inventory.product_id
             );
 
+        -- blocked_quantity already accounts for independent blocks.
         v_available_quantity :=
             v_inventory.quantity::BIGINT
             - v_inventory.reserved_quantity::BIGINT
             - v_inventory.blocked_quantity::BIGINT
-            - v_independent_blocked
             - v_closure_blocked;
 
         IF v_available_quantity < p_quantity THEN
             RAISE EXCEPTION 'INSUFFICIENT_AVAILABLE_INVENTORY';
+        END IF;
+    ELSE
+        -- Closed-point salvage is constrained by the inspected
+        -- closure block and inspection in the reservation trigger.
+        IF v_source.request_type <> 'closure_salvage' THEN
+            RAISE EXCEPTION 'CLOSED_POINT_REQUIRES_SALVAGE_REQUEST';
         END IF;
     END IF;
 
@@ -820,7 +803,7 @@ BEGIN
            OR v_existing.decision <> 'approved'
            OR v_existing.decided_by <> p_user_id
            OR v_existing.comment
-                IS DISTINCT FROM NULLIF(BTRIM(p_comment), '') THEN
+              IS DISTINCT FROM NULLIF(BTRIM(p_comment), '') THEN
             RAISE EXCEPTION 'IDEMPOTENCY_KEY_REUSED';
         END IF;
 
@@ -864,31 +847,11 @@ BEGIN
             RAISE EXCEPTION 'INVALID_CLOSURE_SALVAGE_REQUEST';
         END IF;
 
-        IF NOT EXISTS (
-            SELECT 1
-            FROM transfer_request_sources trs
-            JOIN transfer_request_items tri
-                ON tri.id = trs.transfer_request_item_id
-            JOIN storage_point_closure_blocks cb
-                ON cb.id = trs.closure_block_id
-            JOIN storage_point_closure_inspections ci
-                ON ci.id = trs.closure_inspection_id
-               AND ci.closure_block_id = cb.id
-            JOIN storage_point_closure_cycles cc
-                ON cc.id = cb.closure_cycle_id
-            WHERE tri.transfer_request_id = p_transfer_request_id
-              AND trs.is_active = TRUE
-              AND cb.closure_id = v_request.storage_point_closure_id
-              AND cc.reopened_at IS NULL
-        ) THEN
-            RAISE EXCEPTION 'CLOSURE_SALVAGE_SOURCES_REQUIRED';
-        END IF;
-
         IF EXISTS (
             SELECT 1
             FROM transfer_request_sources trs
             JOIN transfer_request_items tri
-                ON tri.id = trs.transfer_request_item_id
+              ON tri.id = trs.transfer_request_item_id
             WHERE tri.transfer_request_id = p_transfer_request_id
               AND trs.is_active = TRUE
               AND (
@@ -897,6 +860,28 @@ BEGIN
               )
         ) THEN
             RAISE EXCEPTION 'CLOSURE_SALVAGE_SOURCE_REQUIRED';
+        END IF;
+
+        IF NOT EXISTS (
+            SELECT 1
+            FROM transfer_request_sources trs
+            JOIN transfer_request_items tri
+              ON tri.id = trs.transfer_request_item_id
+            JOIN storage_point_closure_blocks cb
+              ON cb.id = trs.closure_block_id
+            JOIN storage_point_closure_inspections ci
+              ON ci.id = trs.closure_inspection_id
+             AND ci.closure_block_id = cb.id
+             AND ci.closure_cycle_id = cb.closure_cycle_id
+            JOIN storage_point_closure_cycles cc
+              ON cc.id = cb.closure_cycle_id
+            WHERE tri.transfer_request_id = p_transfer_request_id
+              AND trs.is_active = TRUE
+              AND cb.closure_cycle_id =
+                  v_request.storage_point_closure_id
+              AND cc.reopened_at IS NULL
+        ) THEN
+            RAISE EXCEPTION 'CLOSURE_SALVAGE_SOURCES_REQUIRED';
         END IF;
 
     ELSIF v_request.request_type <> 'standard' THEN
@@ -917,7 +902,8 @@ BEGIN
         p_user_id,
         p_operation_key
     )
-    RETURNING id INTO v_approval_id;
+    RETURNING id
+    INTO v_approval_id;
 
     UPDATE transfer_requests
     SET
@@ -925,25 +911,38 @@ BEGIN
         approved_at = NOW(),
         updated_at = NOW()
     WHERE id = p_transfer_request_id;
-    
+
+    -- Lock all active sources deterministically.
     PERFORM trs.id
     FROM transfer_request_sources trs
     JOIN transfer_request_items tri
-        ON tri.id = trs.transfer_request_item_id
+      ON tri.id = trs.transfer_request_item_id
     WHERE tri.transfer_request_id = p_transfer_request_id
       AND trs.is_active = TRUE
     ORDER BY trs.id
     FOR UPDATE OF trs;
 
+    -- Lock storage points before inventory rows.
+    PERFORM sp.id
+    FROM storage_points sp
+    JOIN transfer_request_sources trs
+      ON trs.source_storage_point_id = sp.id
+    JOIN transfer_request_items tri
+      ON tri.id = trs.transfer_request_item_id
+     AND tri.transfer_request_id = p_transfer_request_id
+    WHERE trs.is_active = TRUE
+    ORDER BY sp.id
+    FOR UPDATE OF sp;
+
     PERFORM i.id
     FROM inventory i
     JOIN transfer_request_sources trs
-        ON trs.source_storage_point_id = i.storage_point_id
+      ON trs.source_storage_point_id = i.storage_point_id
     JOIN transfer_request_items tri
-        ON tri.id = trs.transfer_request_item_id
-       AND tri.product_id = i.product_id
-    WHERE tri.transfer_request_id = p_transfer_request_id
-      AND trs.is_active = TRUE
+      ON tri.id = trs.transfer_request_item_id
+     AND tri.product_id = i.product_id
+     AND tri.transfer_request_id = p_transfer_request_id
+    WHERE trs.is_active = TRUE
     ORDER BY i.id
     FOR UPDATE OF i;
 
@@ -953,7 +952,7 @@ BEGIN
             trs.allocated_quantity
         FROM transfer_request_sources trs
         JOIN transfer_request_items tri
-            ON tri.id = trs.transfer_request_item_id
+          ON tri.id = trs.transfer_request_item_id
         WHERE tri.transfer_request_id = p_transfer_request_id
           AND trs.is_active = TRUE
         ORDER BY trs.id
@@ -969,3 +968,5 @@ BEGIN
     RETURN v_approval_id;
 END;
 $$;
+
+COMMIT;
