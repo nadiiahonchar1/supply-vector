@@ -7,22 +7,19 @@ CREATE OR REPLACE FUNCTION
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
-DECLARE
-    v_user_id UUID;
 BEGIN
-    SELECT u.id
-    INTO v_user_id
-    FROM users u
-    JOIN employees e
-        ON e.user_id = u.id
-    WHERE u.id = NEW.responsible_user_id
-      AND u.is_active = TRUE
-      AND u.deleted_at IS NULL
-      AND e.is_active = TRUE
-    FOR UPDATE OF u, e;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'ACTIVE_RESPONSIBLE_EMPLOYEE_REQUIRED';
+    IF NOT EXISTS (
+        SELECT 1
+        FROM users u
+        JOIN employees e
+            ON e.user_id = u.id
+        WHERE u.id = NEW.responsible_user_id
+          AND u.is_active = TRUE
+          AND u.deleted_at IS NULL
+          AND e.is_active = TRUE
+    ) THEN
+        RAISE EXCEPTION
+            'ACTIVE_RESPONSIBLE_EMPLOYEE_REQUIRED';
     END IF;
 
     RETURN NEW;
@@ -67,6 +64,10 @@ SELECT
     d.destination_storage_point_id,
     d.return_disposition,
 
+    d.reason AS expected_reason,
+    d.accounting_act_number
+        AS expected_accounting_act_number,
+
     d.responsible_user_id,
     d.created_by,
 
@@ -75,8 +76,10 @@ SELECT
     sco.quantity AS executed_quantity,
     sco.storage_point_id AS executed_storage_point_id,
     sco.reason_code AS executed_reason,
-    sco.accounting_act_number AS executed_accounting_act_number,
+    sco.accounting_act_number
+        AS executed_accounting_act_number,
     sco.performed_by AS executed_by,
+    sco.occurred_at AS executed_at,
 
     CASE
         WHEN sco.id IS NULL
@@ -110,6 +113,17 @@ SELECT
              IS DISTINCT FROM d.created_by
             THEN 'actor_mismatch'
 
+        WHEN d.disposition_type = 'writeoff'
+         AND NULLIF(
+             BTRIM(sco.accounting_act_number),
+             ''
+         ) IS NULL
+            THEN 'missing_accounting_act'
+
+        WHEN d.disposition_type = 'loss'
+         AND sco.accounting_act_number IS NOT NULL
+            THEN 'unexpected_accounting_act'
+
         ELSE 'consistent'
     END AS integrity_status
 
@@ -122,7 +136,9 @@ JOIN transfer_requests tr
     ON tr.id = tri.transfer_request_id
 
 LEFT JOIN shipment_cargo_operations sco
-    ON sco.operation_key = d.operation_key;
+    ON sco.operation_key = d.operation_key
+
+WHERE tr.request_type = 'closure_salvage';
 
 
 -- =========================================================
@@ -164,7 +180,11 @@ JOIN transfer_requests tr
     ON tr.id = tri.transfer_request_id
 
 WHERE tr.request_type = 'closure_salvage'
-  AND sco.operation_type IN ('return', 'loss', 'writeoff')
+  AND sco.operation_type IN (
+      'return',
+      'loss',
+      'writeoff'
+  )
   AND NOT EXISTS (
       SELECT 1
       FROM closure_salvage_cargo_dispositions d
@@ -215,6 +235,10 @@ WITH disposition_summary AS (
             WHERE i.integrity_status <> 'consistent'
         )::BIGINT AS inconsistent_count,
 
+        COUNT(*) FILTER (
+            WHERE i.integrity_status = 'pending_execution'
+        )::BIGINT AS pending_execution_count,
+
         BOOL_AND(
             i.integrity_status = 'consistent'
         ) AS all_dispositions_consistent
@@ -264,6 +288,9 @@ SELECT
     COALESCE(ds.inconsistent_count, 0)::BIGINT
         AS inconsistent_count,
 
+    COALESCE(ds.pending_execution_count, 0)::BIGINT
+        AS pending_execution_count,
+
     COALESCE(os.orphan_operation_count, 0)::BIGINT
         AS orphan_operation_count,
 
@@ -288,3 +315,62 @@ LEFT JOIN orphan_summary os
     ON os.transfer_request_id = tr.id
 
 WHERE tr.request_type = 'closure_salvage';
+
+
+-- =========================================================
+-- 5. VERIFY ATOMIC EXECUTION DEPENDENCIES
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regprocedure(
+        'public.register_closure_salvage_disposition(uuid,uuid,text,integer,text,uuid,uuid,uuid,uuid,text,text,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'REGISTER_CLOSURE_SALVAGE_DISPOSITION_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
+        'public.resolve_shipment_cargo(uuid,text,integer,uuid,uuid,text,uuid,text,text,text)'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'RESOLVE_SHIPMENT_CARGO_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.closure_salvage_cargo_dispositions'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'CLOSURE_SALVAGE_DISPOSITIONS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.shipment_cargo_operations'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'SHIPMENT_CARGO_OPERATIONS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger
+        WHERE tgname =
+            'trg_validate_closure_salvage_disposition'
+          AND NOT tgisinternal
+    ) THEN
+        RAISE EXCEPTION
+            'DISPOSITION_VALIDATION_TRIGGER_NOT_FOUND';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger
+        WHERE tgname =
+            'trg_validate_closure_salvage_cargo_operation'
+          AND NOT tgisinternal
+    ) THEN
+        RAISE EXCEPTION
+            'CARGO_OPERATION_VALIDATION_TRIGGER_NOT_FOUND';
+    END IF;
+END;
+$$;
