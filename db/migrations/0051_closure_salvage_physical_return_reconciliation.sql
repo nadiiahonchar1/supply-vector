@@ -41,7 +41,21 @@ WITH expected_returns AS (
         COUNT(*)::BIGINT AS disposition_count
 
     FROM closure_salvage_cargo_dispositions d
+
+    JOIN shipment_items si
+        ON si.id = d.shipment_item_id
+
+    JOIN transfer_request_sources trs
+        ON trs.id = si.transfer_request_source_id
+
+    JOIN transfer_request_items tri
+        ON tri.id = trs.transfer_request_item_id
+
+    JOIN transfer_requests tr
+        ON tr.id = tri.transfer_request_id
+
     WHERE d.disposition_type = 'return'
+      AND tr.request_type = 'closure_salvage'
 
     GROUP BY
         d.shipment_item_id,
@@ -57,12 +71,16 @@ recorded_operations AS (
         COUNT(*)::BIGINT AS operation_count
 
     FROM shipment_cargo_operations sco
+
     JOIN shipment_items si
         ON si.id = sco.shipment_item_id
+
     JOIN transfer_request_sources trs
         ON trs.id = si.transfer_request_source_id
+
     JOIN transfer_request_items tri
         ON tri.id = trs.transfer_request_item_id
+
     JOIN transfer_requests tr
         ON tr.id = tri.transfer_request_id
 
@@ -116,14 +134,19 @@ reconciliation_keys AS (
         rim.shipment_item_id,
         rim.storage_point_id
     FROM recorded_inventory_movements rim
+
     JOIN shipment_items si
         ON si.id = rim.shipment_item_id
+
     JOIN transfer_request_sources trs
         ON trs.id = si.transfer_request_source_id
+
     JOIN transfer_request_items tri
         ON tri.id = trs.transfer_request_item_id
+
     JOIN transfer_requests tr
         ON tr.id = tri.transfer_request_id
+
     WHERE tr.request_type = 'closure_salvage'
 ),
 
@@ -189,11 +212,13 @@ SELECT
     r.returned_inventory_quantity,
     r.inventory_movement_count,
 
-    r.operation_quantity - r.expected_quantity
-        AS operation_quantity_difference,
+    (
+        r.operation_quantity - r.expected_quantity
+    ) AS operation_quantity_difference,
 
-    r.returned_inventory_quantity - r.operation_quantity
-        AS inventory_quantity_difference,
+    (
+        r.returned_inventory_quantity - r.operation_quantity
+    ) AS inventory_quantity_difference,
 
     CASE
         WHEN r.expected_quantity = 0
@@ -221,6 +246,7 @@ SELECT
     END AS reconciliation_status
 
 FROM reconciliation r
+
 JOIN shipments s
     ON s.id = r.shipment_id;
 
@@ -312,3 +338,47 @@ GROUP BY
     tr.id,
     tr.request_number,
     tr.status;
+
+
+-- =========================================================
+-- 4. VERIFY REQUIRED OBJECTS
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regclass(
+        'public.closure_salvage_cargo_dispositions'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'CLOSURE_SALVAGE_DISPOSITIONS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.shipment_cargo_operations'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'SHIPMENT_CARGO_OPERATIONS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.inventory_movements'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'INVENTORY_MOVEMENTS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.v_closure_salvage_physical_return_reconciliation'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'PHYSICAL_RETURN_RECONCILIATION_VIEW_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.v_closure_salvage_physical_return_summary'
+    ) IS NULL THEN
+        RAISE EXCEPTION
+            'PHYSICAL_RETURN_SUMMARY_VIEW_NOT_FOUND';
+    END IF;
+END;
+$$;
