@@ -245,6 +245,7 @@ ON transfer_requests (
 )
 WHERE request_type = 'closure_salvage';
 
+
 -- =========================================================
 -- 5. KEEP REJECTED REQUESTS TERMINAL DURING RECALCULATION
 -- =========================================================
@@ -257,6 +258,7 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
     v_request RECORD;
+    v_item RECORD;
 
     v_item_count INTEGER;
     v_total_received BIGINT;
@@ -267,7 +269,11 @@ DECLARE
 
     v_new_status TEXT;
 BEGIN
-    SELECT *
+    -- Lock the request before accessing its items.
+    SELECT
+        id,
+        status,
+        request_type
     INTO v_request
     FROM transfer_requests
     WHERE id = p_transfer_request_id
@@ -277,6 +283,7 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_NOT_FOUND';
     END IF;
 
+    -- Terminal states must never be recalculated.
     IF v_request.status IN (
         'fulfilled',
         'partially_fulfilled',
@@ -286,9 +293,17 @@ BEGIN
         RETURN v_request.status;
     END IF;
 
+    -- Draft and pending requests are not execution states.
     IF v_request.status IN ('draft', 'pending') THEN
         RETURN v_request.status;
     END IF;
+
+    -- Lock request items in deterministic order.
+    PERFORM tri.id
+    FROM transfer_request_items tri
+    WHERE tri.transfer_request_id = p_transfer_request_id
+    ORDER BY tri.id
+    FOR UPDATE OF tri;
 
     SELECT
         COUNT(*)::INTEGER,
@@ -296,12 +311,12 @@ BEGIN
         COALESCE(
             SUM(balance.received_quantity),
             0
-        ),
+        )::BIGINT,
 
         COALESCE(
             SUM(balance.cancelled_quantity),
             0
-        ),
+        )::BIGINT,
 
         COALESCE(
             BOOL_AND(
@@ -328,7 +343,7 @@ BEGIN
 
     CROSS JOIN LATERAL
         get_transfer_request_item_execution_balance(tri.id)
-        balance
+        AS balance
 
     WHERE tri.transfer_request_id = p_transfer_request_id;
 
@@ -336,16 +351,20 @@ BEGIN
         RAISE EXCEPTION 'TRANSFER_REQUEST_HAS_NO_ITEMS';
     END IF;
 
-    FOR v_request IN
+    -- Validate every item before changing the request status.
+    FOR v_item IN
         SELECT tri.id
         FROM transfer_request_items tri
         WHERE tri.transfer_request_id = p_transfer_request_id
+        ORDER BY tri.id
     LOOP
         PERFORM validate_transfer_request_item_execution_balance(
-            v_request.id
+            v_item.id
         );
     END LOOP;
 
+    -- Completion depends only on received and cancelled quantities.
+    -- Returns, losses and write-offs do not count as fulfilled quantity.
     IF v_all_items_complete THEN
 
         IF v_total_received = 0 THEN
@@ -372,11 +391,7 @@ BEGIN
 
     END IF;
 
-    IF v_new_status IS DISTINCT FROM (
-        SELECT status
-        FROM transfer_requests
-        WHERE id = p_transfer_request_id
-    ) THEN
+    IF v_new_status IS DISTINCT FROM v_request.status THEN
 
         UPDATE transfer_requests
         SET
@@ -406,5 +421,71 @@ BEGIN
     END IF;
 
     RETURN v_new_status;
+END;
+$$;
+
+
+-- =========================================================
+-- 6. VERIFY REQUIRED OBJECTS AND TRIGGERS
+-- =========================================================
+
+DO $$
+BEGIN
+    IF to_regclass(
+        'public.transfer_requests'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUESTS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.transfer_request_items'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_ITEMS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.transfer_request_status_history'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_STATUS_HISTORY_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.transfer_request_decisions'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_DECISIONS_TABLE_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
+        'public.get_transfer_request_item_execution_balance(uuid)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'REQUEST_ITEM_EXECUTION_BALANCE_FUNCTION_NOT_FOUND';
+    END IF;
+
+    IF to_regprocedure(
+        'public.validate_transfer_request_item_execution_balance(uuid)'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'REQUEST_ITEM_EXECUTION_VALIDATOR_NOT_FOUND';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger t
+        JOIN pg_class c
+            ON c.oid = t.tgrelid
+        JOIN pg_namespace n
+            ON n.oid = c.relnamespace
+        WHERE t.tgname = 'trg_transfer_request_status_transition_guard'
+          AND c.relname = 'transfer_requests'
+          AND n.nspname = 'public'
+          AND NOT t.tgisinternal
+    ) THEN
+        RAISE EXCEPTION 'TRANSFER_REQUEST_STATUS_TRANSITION_TRIGGER_NOT_FOUND';
+    END IF;
+
+    IF to_regclass(
+        'public.v_closure_salvage_request_lifecycle'
+    ) IS NULL THEN
+        RAISE EXCEPTION 'CLOSURE_SALVAGE_LIFECYCLE_VIEW_NOT_FOUND';
+    END IF;
 END;
 $$;
