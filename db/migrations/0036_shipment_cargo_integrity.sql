@@ -636,10 +636,11 @@ EXECUTE FUNCTION validate_trip_cargo_before_terminal_status();
 
 CREATE OR REPLACE VIEW v_shipment_cargo_balance AS
 SELECT
+    -- Preserve the exact existing column order and names
+    -- from migration 0028.
     s.id AS shipment_id,
     s.shipment_number,
     s.status AS shipment_status,
-    s.trip_id,
 
     si.id AS shipment_item_id,
     si.product_id,
@@ -651,9 +652,17 @@ SELECT
     balance.returned_quantity,
     balance.lost_quantity,
     balance.written_off_quantity,
-    balance.responsibility_transferred_quantity,
+
+    balance.responsibility_transferred_quantity
+        AS transferred_quantity,
+
     balance.unresolved_quantity,
-    balance.remaining_to_load
+    balance.remaining_to_load,
+
+    -- New columns are appended to preserve compatibility.
+    s.trip_id,
+
+    balance.responsibility_transferred_quantity
 
 FROM shipments s
 
