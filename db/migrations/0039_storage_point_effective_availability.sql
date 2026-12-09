@@ -237,9 +237,55 @@ JOIN storage_points sp
 JOIN products p
     ON p.id = i.product_id;
 
+-- =========================================================
+-- 6. INVENTORY OVERVIEW
+-- =========================================================
+
+CREATE OR REPLACE VIEW v_inventory_overview AS
+SELECT
+    a.inventory_id,
+
+    a.storage_point_id,
+    a.storage_point_name,
+    sp.city,
+    a.storage_point_status,
+
+    a.product_id,
+    a.sku,
+    a.product_name,
+    p.weight_kg,
+    p.volume_m3,
+
+    a.physical_quantity,
+    a.reserved_quantity,
+    a.blocked_quantity,
+    a.closure_blocked_quantity,
+
+    a.calculated_available_quantity,
+    a.effective_available_quantity AS available_quantity,
+
+    a.physical_quantity
+        - a.reserved_quantity
+        - a.blocked_quantity
+        - a.closure_blocked_quantity
+        AS unadjusted_available_quantity,
+
+    i.updated_at
+
+FROM v_inventory_effective_availability a
+
+JOIN storage_points sp
+    ON sp.id = a.storage_point_id
+
+JOIN products p
+    ON p.id = a.product_id
+
+JOIN inventory i
+    ON i.id = a.inventory_id;
+
 
 -- =========================================================
--- 6. CLOSURE BLOCK BALANCE INTEGRITY
+-- 7. CLOSURE BLOCK BALANCE INTEGRITY
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_storage_point_closure_block_integrity AS
@@ -285,7 +331,7 @@ LEFT JOIN inventory i
 
 
 -- =========================================================
--- 7. EFFECTIVE AVAILABILITY INTEGRITY ISSUES
+-- 8. EFFECTIVE AVAILABILITY INTEGRITY ISSUES
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_inventory_effective_availability_issues AS
@@ -325,7 +371,7 @@ WHERE calculated_available_quantity < 0
 
 
 -- =========================================================
--- 8. CLOSURE BLOCK MONITORING
+-- 9. CLOSURE BLOCK MONITORING
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_storage_point_closure_remaining AS

@@ -1,55 +1,7 @@
 
 BEGIN;
-
 -- =========================================================
--- 1. INVENTORY OVERVIEW
--- =========================================================
-
-CREATE OR REPLACE VIEW v_inventory_overview AS
-SELECT
-    a.inventory_id,
-
-    a.storage_point_id,
-    a.storage_point_name,
-    sp.city,
-    a.storage_point_status,
-
-    a.product_id,
-    a.sku,
-    a.product_name,
-    p.weight_kg,
-    p.volume_m3,
-
-    a.physical_quantity,
-    a.reserved_quantity,
-    a.blocked_quantity,
-    a.closure_blocked_quantity,
-
-    a.calculated_available_quantity,
-    a.effective_available_quantity AS available_quantity,
-
-    a.physical_quantity
-        - a.reserved_quantity
-        - a.blocked_quantity
-        - a.closure_blocked_quantity
-        AS unadjusted_available_quantity,
-
-    i.updated_at
-
-FROM v_inventory_effective_availability a
-
-JOIN storage_points sp
-    ON sp.id = a.storage_point_id
-
-JOIN products p
-    ON p.id = a.product_id
-
-JOIN inventory i
-    ON i.id = a.inventory_id;
-
-
--- =========================================================
--- 2. TRANSFER REQUEST OVERVIEW
+-- 1. TRANSFER REQUEST OVERVIEW
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_transfer_request_overview AS
@@ -117,7 +69,7 @@ LEFT JOIN LATERAL (
 
 
 -- =========================================================
--- 3. SHIPMENT OVERVIEW
+-- 2. SHIPMENT OVERVIEW
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_shipment_overview AS
@@ -265,7 +217,7 @@ LEFT JOIN LATERAL (
 
 
 -- =========================================================
--- 4. TRIP OVERVIEW
+-- 3. TRIP OVERVIEW
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_trip_overview AS
@@ -393,7 +345,7 @@ LEFT JOIN LATERAL (
 
 
 -- =========================================================
--- 5. TRIP CARGO UTILIZATION
+-- 4. TRIP CARGO UTILIZATION
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_trip_cargo_utilization AS
@@ -550,7 +502,7 @@ LEFT JOIN trip_cargo cargo
 
 
 -- =========================================================
--- 6. UNRESOLVED SHIPMENT CARGO
+-- 5. UNRESOLVED SHIPMENT CARGO
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_unresolved_shipment_cargo AS
@@ -664,7 +616,7 @@ WHERE balance.unresolved_quantity > 0;
 
 
 -- =========================================================
--- 7. DASHBOARD SUMMARY
+-- 6. DASHBOARD SUMMARY
 -- =========================================================
 
 CREATE OR REPLACE VIEW v_dashboard_summary AS
