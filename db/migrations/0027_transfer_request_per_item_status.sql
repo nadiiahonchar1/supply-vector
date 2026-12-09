@@ -317,7 +317,7 @@ EXECUTE FUNCTION lock_transfer_request_before_cargo_operation();
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION recalculate_transfer_request_status(
-    p_transfer_request_id UUID
+    p_request_id UUID
 )
 RETURNS TEXT
 LANGUAGE plpgsql
@@ -335,7 +335,7 @@ DECLARE
 
     v_new_status TEXT;
 BEGIN
-    IF p_transfer_request_id IS NULL THEN
+    IF p_request_id IS NULL THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_ID_REQUIRED';
     END IF;
 
@@ -343,7 +343,7 @@ BEGIN
     SELECT *
     INTO v_request
     FROM transfer_requests
-    WHERE id = p_transfer_request_id
+    WHERE id = p_request_id
     FOR UPDATE;
 
     IF NOT FOUND THEN
@@ -404,7 +404,7 @@ BEGIN
         get_transfer_request_item_execution_balance(tri.id)
         balance
 
-    WHERE tri.transfer_request_id = p_transfer_request_id;
+    WHERE tri.transfer_request_id = p_request_id;
 
     IF v_item_count = 0 THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_HAS_NO_ITEMS';
@@ -413,7 +413,7 @@ BEGIN
     -- Validate each item independently.
     PERFORM validate_transfer_request_item_execution_balance(tri.id)
     FROM transfer_request_items tri
-    WHERE tri.transfer_request_id = p_transfer_request_id;
+    WHERE tri.transfer_request_id = p_request_id;
 
     IF v_total_unresolved < 0 THEN
         RAISE EXCEPTION 'NEGATIVE_REQUEST_UNRESOLVED_CARGO';
@@ -461,7 +461,7 @@ BEGIN
 
             updated_at = NOW()
 
-        WHERE id = p_transfer_request_id;
+        WHERE id = p_request_id;
     END IF;
 
     RETURN v_new_status;
