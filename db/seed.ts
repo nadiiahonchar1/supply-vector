@@ -3,7 +3,7 @@ config({ path: ".env.local" });
 config();
 
 import bcrypt from "bcryptjs";
-import { sql } from "./index";
+let sql: typeof import("./index").sql;
 
 const IDS = {
   users: {
@@ -530,6 +530,9 @@ async function seedInventoryReceipts() {
 }
 
 async function main() {
+  const database = await import("./index");
+  sql = database.sql;
+
   console.log("Seeding SupplyVector development data...");
 
   await seedUsers();
