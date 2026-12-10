@@ -251,7 +251,7 @@ WHERE request_type = 'closure_salvage';
 -- =========================================================
 
 CREATE OR REPLACE FUNCTION recalculate_transfer_request_status(
-    p_transfer_request_id UUID
+    p_request_id UUID
 )
 RETURNS TEXT
 LANGUAGE plpgsql
@@ -276,7 +276,7 @@ BEGIN
         request_type
     INTO v_request
     FROM transfer_requests
-    WHERE id = p_transfer_request_id
+    WHERE id = p_request_id
     FOR UPDATE;
 
     IF NOT FOUND THEN
@@ -301,7 +301,7 @@ BEGIN
     -- Lock request items in deterministic order.
     PERFORM tri.id
     FROM transfer_request_items tri
-    WHERE tri.transfer_request_id = p_transfer_request_id
+    WHERE tri.transfer_request_id = p_request_id
     ORDER BY tri.id
     FOR UPDATE OF tri;
 
@@ -345,7 +345,7 @@ BEGIN
         get_transfer_request_item_execution_balance(tri.id)
         AS balance
 
-    WHERE tri.transfer_request_id = p_transfer_request_id;
+    WHERE tri.transfer_request_id = p_request_id;
 
     IF v_item_count = 0 THEN
         RAISE EXCEPTION 'TRANSFER_REQUEST_HAS_NO_ITEMS';
@@ -355,7 +355,7 @@ BEGIN
     FOR v_item IN
         SELECT tri.id
         FROM transfer_request_items tri
-        WHERE tri.transfer_request_id = p_transfer_request_id
+        WHERE tri.transfer_request_id = p_request_id
         ORDER BY tri.id
     LOOP
         PERFORM validate_transfer_request_item_execution_balance(
@@ -416,7 +416,7 @@ BEGIN
 
             updated_at = NOW()
 
-        WHERE id = p_transfer_request_id;
+        WHERE id = p_request_id;
 
     END IF;
 
