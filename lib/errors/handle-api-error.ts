@@ -1,27 +1,13 @@
 import { NextResponse } from "next/server";
 
-import { ApiError } from "@/lib/errors";
-import { TRIP_ITEM_TEXT } from "@/features/trips";
+import { ApiError } from "@/lib/errors/api-error";
 
 export function handleApiError(error: unknown) {
-  if (
-    error instanceof Error &&
-    error.message.includes("TRIP_CAPACITY_EXCEEDED")
-  ) {
-    return NextResponse.json(
-      {
-        message: TRIP_ITEM_TEXT.error.capacity_exceeded,
-      },
-      {
-        status: 400,
-      },
-    );
-  }
-
   if (error instanceof ApiError) {
     return NextResponse.json(
       {
         message: error.message,
+        ...(error.details !== undefined ? { details: error.details } : {}),
       },
       {
         status: error.status,
@@ -29,7 +15,7 @@ export function handleApiError(error: unknown) {
     );
   }
 
-  console.error(error);
+  console.error("[API_ERROR]", error);
 
   return NextResponse.json(
     {
