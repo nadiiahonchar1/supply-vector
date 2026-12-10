@@ -113,11 +113,6 @@ ALTER TABLE storage_point_closure_blocks
         REFERENCES storage_points(id)
         ON DELETE RESTRICT;
 
-ALTER TABLE storage_point_closure_blocks
-    ADD COLUMN created_at TIMESTAMPTZ
-        NOT NULL DEFAULT NOW();
-
-
 -- =========================================================
 -- 4. MIGRATE CLOSURE BLOCK REFERENCES
 -- =========================================================
