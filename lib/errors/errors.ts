@@ -1,4 +1,4 @@
-import { ApiError } from "@/lib/errors";
+import { ApiError } from "@/lib/errors/api-error";
 
 export class UnauthorizedError extends ApiError {
   constructor(message = "Unauthorized") {
@@ -13,19 +13,19 @@ export class ForbiddenError extends ApiError {
 }
 
 export class NotFoundError extends ApiError {
-  constructor(message = "Not found") {
+  constructor(message = "Resource not found") {
     super(message, 404);
   }
 }
 
 export class ValidationError extends ApiError {
-  constructor(message = "Validation error") {
-    super(message, 400);
+  constructor(message = "Validation failed", details?: unknown) {
+    super(message, 400, details);
   }
 }
 
 export class ConflictError extends ApiError {
-  constructor(message = "Conflict") {
+  constructor(message = "Resource conflict") {
     super(message, 409);
   }
 }
