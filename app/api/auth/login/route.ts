@@ -1,23 +1,40 @@
 import { NextResponse } from "next/server";
 
+import { loginSchema } from "@/shared/validation";
+
 import { loginUser } from "@/lib/auth/server";
 import { AuditService } from "@/lib/audit";
-import { handleApiError } from "@/lib/errors";
+import { handleApiError, ValidationError } from "@/lib/errors";
 
-export async function POST(req: Request) {
+export async function POST(request: Request) {
   try {
-    const body = await req.json();
+    let body: unknown;
 
-    const result = await loginUser(body.email, body.password);
+    try {
+      body = await request.json();
+    } catch {
+      throw new ValidationError("Invalid JSON body");
+    }
+
+    const input = loginSchema.parse(body);
+    const result = await loginUser(input);
+
+    const forwardedFor = request.headers.get("x-forwarded-for");
+    const ipAddress = forwardedFor?.split(",")[0]?.trim() ?? null;
 
     await AuditService.log({
       userId: result.userId,
       action: "auth:login",
-      entity: "auth",
+      entityType: "auth",
       entityId: result.userId,
+      ipAddress,
+      userAgent: request.headers.get("user-agent"),
     });
 
-    return NextResponse.json(result);
+    return NextResponse.json({
+      email: result.email,
+      mustChangePassword: result.mustChangePassword,
+    });
   } catch (error) {
     return handleApiError(error);
   }
