@@ -1,54 +1,40 @@
 export type AuditAction =
-  // AUTH
   | "auth:login"
   | "auth:logout"
   | "password:change"
-
-  // USERS
   | "user:create"
   | "user:update"
   | "user:change-role"
   | "user:activate"
   | "user:deactivate"
-
-  //STORES
-  | "store:create"
-  | "store:update"
-
-  //PRODUCTS
+  | "storage_point:create"
+  | "storage_point:update"
   | "product:create"
   | "product:update"
-
-  //VEVICLE
-  | "vehicle:create"
-  | "vehicle:update"
-
-  //SHIPMENTS
-  | "shipment:create"
-  | "shipment:update"
-  | "shipment:cancel"
-  | "shipment:complete"
-
-  //TRANSFER_REQUEST
+  | "inventory:receipt"
+  | "inventory:adjust"
   | "transfer_request:create"
   | "transfer_request:update"
   | "transfer_request:cancel"
-
-  //TRIP
+  | "shipment:create"
+  | "shipment:update"
+  | "shipment:cancel"
   | "trip:create"
   | "trip:update"
+  | "trip:cancel"
+  | "trip:departure"
+  | "trip:completion"
+  | "trip:incident"
+  | "trip:expense";
 
-  //INVENTORY
-  | "inventory:create"
-  | "inventory:update"
-  | "inventory:viev"
-  | "inventory:adjust";
-
-export type AuditMeta =
-  | {
-      reason?: string;
-      changes?: Record<string, { from: unknown; to: unknown }>;
-      entity?: string;
-      entityId?: string;
-    }
-  | Record<string, unknown>;
+export type AuditLogInput = {
+  userId?: string | null;
+  action: AuditAction;
+  entityType: string;
+  entityId?: string | null;
+  oldValues?: Record<string, unknown> | null;
+  newValues?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+};
