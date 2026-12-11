@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { login } from "@/features/auth";
 
-import type { LoginInput } from "@/features/auth";
+import type { LoginInput } from "@/shared/types";
 
 export function useLogin() {
   const router = useRouter();
