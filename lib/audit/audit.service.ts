@@ -1,37 +1,31 @@
 import { sql } from "@/db";
 
-import type { AuditAction, AuditMeta } from "@/lib/audit";
+import type { AuditLogInput } from "@/lib/audit/audit.types";
 
 export class AuditService {
-  static async log(params: {
-    userId?: string;
-    action: AuditAction;
-    entity: string;
-    entityId?: string;
-    meta?: AuditMeta;
-    ipAddress?: string;
-    userAgent?: string;
-  }) {
+  static async log(input: AuditLogInput): Promise<void> {
     await sql`
       INSERT INTO audit_logs (
         user_id,
         action,
-        entity,
+        entity_type,
         entity_id,
-        meta,
+        old_values,
+        new_values,
+        metadata,
         ip_address,
-        user_agent,
-        created_at
+        user_agent
       )
       VALUES (
-        ${params.userId ?? null},
-        ${params.action},
-        ${params.entity},
-        ${params.entityId ?? null},
-        ${params.meta ?? {}},
-        ${params.ipAddress ?? null},
-        ${params.userAgent ?? null},
-        NOW()
+        ${input.userId ?? null},
+        ${input.action},
+        ${input.entityType},
+        ${input.entityId ?? null},
+        ${input.oldValues ? JSON.stringify(input.oldValues) : null}::jsonb,
+        ${input.newValues ? JSON.stringify(input.newValues) : null}::jsonb,
+        ${input.metadata ? JSON.stringify(input.metadata) : null}::jsonb,
+        ${input.ipAddress ?? null}::inet,
+        ${input.userAgent ?? null}
       )
     `;
   }
