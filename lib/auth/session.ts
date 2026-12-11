@@ -1,8 +1,6 @@
 import { sql } from "@/db";
 import { cookies } from "next/headers";
-
-const SESSION_COOKIE = "session";
-const SESSION_LIFETIME_DAYS = 7;
+import { SESSION_LIFETIME_DAYS, SESSION_COOKIE } from "@/shared/constants";
 
 export type SessionRecord = {
   id: string;
