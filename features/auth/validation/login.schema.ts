@@ -1,8 +1,9 @@
-import { z } from "zod";
+export {
+  loginSchema,
+  loginSchema as loginFormSchema,
+} from "@/shared/validation/auth.schema";
 
-export const loginSchema = z.object({
-  email: z.string().email("Invalid email"),
-  password: z.string().min(6, "Password must contain at least 6 characters"),
-});
-
-export type LoginFormData = z.infer<typeof loginSchema>;
+export type LoginFormData = {
+  email: string;
+  password: string;
+};
