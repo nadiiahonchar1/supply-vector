@@ -4,18 +4,29 @@ import { cookies } from "next/headers";
 const SESSION_COOKIE = "session";
 const SESSION_LIFETIME_DAYS = 7;
 
-// =====================================
-// CREATE SESSION
-// =====================================
-export async function createSession(userId: string) {
+export type SessionRecord = {
+  id: string;
+  user_id: string;
+  expires_at: Date | string;
+};
+
+export async function createSession(userId: string): Promise<void> {
   const token = crypto.randomUUID();
 
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + SESSION_LIFETIME_DAYS);
 
   await sql`
-    INSERT INTO sessions (user_id, token, expires_at)
-    VALUES (${userId}, ${token}, ${expiresAt})
+    INSERT INTO sessions (
+      user_id,
+      token,
+      expires_at
+    )
+    VALUES (
+      ${userId},
+      ${token},
+      ${expiresAt}
+    )
   `;
 
   const cookieStore = await cookies();
@@ -27,58 +38,67 @@ export async function createSession(userId: string) {
     path: "/",
     expires: expiresAt,
   });
-
-  return token;
 }
 
-// =====================================
-// GET SESSION (FIXED SQL)
-// =====================================
-export async function getSession(token?: string) {
-  if (!token) return null;
+export async function getSession(
+  token: string | undefined,
+): Promise<SessionRecord | null> {
+  if (!token) {
+    return null;
+  }
 
-  const sessions = await sql`
+  const sessions = (await sql`
     SELECT
       s.id,
       s.user_id,
-      s.expires_at,
-      u.is_active
+      s.expires_at
     FROM sessions s
-    JOIN users u ON u.id = s.user_id
+    INNER JOIN users u
+      ON u.id = s.user_id
     WHERE s.token = ${token}
       AND s.expires_at > NOW()
+      AND u.is_active = true
+      AND u.deleted_at IS NULL
     LIMIT 1
-  `;
+  `) as SessionRecord[];
 
   const session = sessions[0];
 
-  if (!session) return null;
-  if (!session.is_active) return null;
+  if (!session) {
+    return null;
+  }
+
+  await sql`
+    UPDATE sessions
+    SET last_used_at = NOW()
+    WHERE id = ${session.id}
+  `;
 
   return session;
 }
 
-// =====================================
-// DELETE SESSION
-// =====================================
-export async function deleteSession(token: string) {
-  await sql`
-    DELETE FROM sessions
-    WHERE token = ${token}
-  `;
+export async function getSessionFromCookie(): Promise<SessionRecord | null> {
+  const cookieStore = await cookies();
+  const token = cookieStore.get(SESSION_COOKIE)?.value;
+
+  return getSession(token);
+}
+
+export async function deleteSession(token?: string): Promise<void> {
+  if (token) {
+    await sql`
+      DELETE FROM sessions
+      WHERE token = ${token}
+    `;
+  }
 
   const cookieStore = await cookies();
   cookieStore.delete(SESSION_COOKIE);
 }
 
-// =====================================
-// GET SESSION FROM COOKIE
-// =====================================
-export async function getSessionFromCookie() {
+export async function deleteCurrentSession(): Promise<void> {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
 
-  if (!token) return null;
-
-  return getSession(token);
+  await deleteSession(token);
 }
