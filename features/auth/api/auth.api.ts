@@ -1,6 +1,6 @@
 import { apiClient } from "@/lib/api-client";
 
-import type { CurrentUser, LoginInput, LoginResponse } from "@/features/auth";
+import type { CurrentUser, LoginInput, LoginResponse } from "@/shared/types";
 
 function login(data: LoginInput) {
   return apiClient.post<LoginResponse>("/api/auth/login", data);
