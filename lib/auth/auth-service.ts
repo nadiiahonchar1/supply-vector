@@ -1,23 +1,25 @@
 import { sql } from "@/db";
-
+import { UnauthorizedError } from "@/lib/errors";
 import {
   verifyPassword,
   createSession,
-  deleteSession,
-  getCurrentUser,
+  deleteCurrentSession,
 } from "@/lib/auth/server";
-import { rolePermissions } from "@/lib/auth";
-import { AUTH_TEXT } from "@/features/auth";
 
-import type { Role, Permission } from "@/features/auth";
+import type { LoginInput } from "@/shared/types";
 
-// =====================================
-// PENDING PASSWORD RESET CHECK
-// =====================================
+type LoginUserRow = {
+  id: string;
+  email: string;
+  password_hash: string;
+  is_active: boolean;
+  deleted_at: string | null;
+};
+
 export async function hasPendingPasswordReset(
   userId: string,
 ): Promise<boolean> {
-  const passwordReset = (await sql`
+  const rows = (await sql`
     SELECT id
     FROM password_resets
     WHERE user_id = ${userId}
@@ -26,34 +28,37 @@ export async function hasPendingPasswordReset(
     LIMIT 1
   `) as { id: string }[];
 
-  return passwordReset.length > 0;
+  return rows.length > 0;
 }
 
-// =====================================
-// LOGIN
-// =====================================
-export async function loginUser(email: string, password: string) {
-  const users = await sql`
+export async function loginUser(input: LoginInput) {
+  const email = input.email.trim().toLowerCase();
+
+  const rows = (await sql`
     SELECT
       id,
       email,
       password_hash,
-      is_active
+      is_active,
+      deleted_at
     FROM users
-    WHERE email = ${email}
+    WHERE LOWER(email) = ${email}
     LIMIT 1
-  `;
+  `) as LoginUserRow[];
 
-  const user = users[0];
+  const user = rows[0];
 
-  if (!user || !user.is_active) {
-    throw new Error(AUTH_TEXT.error.credentials);
+  if (!user || !user.is_active || user.deleted_at !== null) {
+    throw new UnauthorizedError("Invalid email or password");
   }
 
-  const isValid = await verifyPassword(password, user.password_hash);
+  const passwordIsValid = await verifyPassword(
+    input.password,
+    user.password_hash,
+  );
 
-  if (!isValid) {
-    throw new Error(AUTH_TEXT.error.credentials);
+  if (!passwordIsValid) {
+    throw new UnauthorizedError("Invalid email or password");
   }
 
   await sql`
@@ -62,59 +67,17 @@ export async function loginUser(email: string, password: string) {
     WHERE id = ${user.id}
   `;
 
-  const sessionToken = await createSession(user.id);
+  await createSession(user.id);
 
   const mustChangePassword = await hasPendingPasswordReset(user.id);
 
   return {
     userId: user.id,
     email: user.email,
-    sessionToken,
     mustChangePassword,
   };
 }
 
-// =====================================
-// LOGOUT
-// =====================================
-export async function logoutUser(token: string) {
-  await deleteSession(token);
-}
-
-// =====================================
-// CURRENT USER (SAFE WRAPPER)
-// =====================================
-export async function requireUser() {
-  const user = await getCurrentUser();
-
-  if (!user) {
-    throw new Error(AUTH_TEXT.error.unauthorized);
-  }
-
-  return user;
-}
-
-// =====================================
-// ROLE CHECK
-// =====================================
-export function hasRole(userRole: Role, role: Role) {
-  return userRole === role;
-}
-
-// =====================================
-// PERMISSION CHECK
-// =====================================
-export function checkPermission(role: Role, permission: Permission): boolean {
-  return rolePermissions[role]?.includes(permission) ?? false;
-}
-
-// =====================================
-// STRICT GUARD (THROW IF NO ACCESS)
-// =====================================
-export function requirePermission(role: Role, permission: Permission) {
-  const allowed = checkPermission(role, permission);
-
-  if (!allowed) {
-    throw new Error(AUTH_TEXT.error.forbidden);
-  }
+export async function logoutUser(): Promise<void> {
+  await deleteCurrentSession();
 }
