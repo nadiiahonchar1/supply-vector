@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext } from "react";
-import type { CurrentUser } from "@/features/auth";
+import type { CurrentUser } from "@/shared/types";
 
 export type AuthContextValue = {
   user: CurrentUser | null;
