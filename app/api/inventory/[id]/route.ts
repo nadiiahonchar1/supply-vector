@@ -1,11 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { updateInventorySchema } from "@/features/inventory";
-import { InventoryService } from "@/lib/inventory";
-import { AuditService } from "@/lib/audit";
-import { validate } from "@/lib/validation";
-import { requireUser } from "@/lib/auth/server";
 import { handleApiError } from "@/lib/errors";
+import { inventoryService } from "@/lib/inventory";
 
 type RouteContext = {
   params: Promise<{
@@ -15,41 +11,9 @@ type RouteContext = {
 
 export async function GET(_request: NextRequest, context: RouteContext) {
   try {
-    const currentUser = await requireUser();
     const { id } = await context.params;
 
-    const inventory = await InventoryService.getInventoryById(id, currentUser);
-
-    return NextResponse.json(inventory);
-  } catch (error) {
-    return handleApiError(error);
-  }
-}
-
-export async function PATCH(request: NextRequest, context: RouteContext) {
-  try {
-    const currentUser = await requireUser();
-    const { id } = await context.params;
-    const body = await request.json();
-
-    const input = validate(updateInventorySchema, body);
-
-    const inventory = await InventoryService.updateInventory(
-      id,
-      input,
-      currentUser,
-    );
-
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "inventory:update",
-      entity: "inventory",
-      entityId: inventory.id,
-      meta: {
-        min_stock: inventory.min_stock,
-        max_stock: inventory.max_stock,
-      },
-    });
+    const inventory = await inventoryService.getOverviewById(id);
 
     return NextResponse.json(inventory);
   } catch (error) {
