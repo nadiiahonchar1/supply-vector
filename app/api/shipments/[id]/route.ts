@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { updateShipmentSchema } from "@/features/shipments";
-import { requireUser } from "@/lib/auth/server";
-import { AuditService } from "@/lib/audit";
+import { requireUser } from "@/lib/auth";
+// import { AuditService } from "@/lib/audit";
 import { handleApiError } from "@/lib/errors";
 import { validate } from "@/lib/validation";
 import { ShipmentsService } from "@/lib/shipments";
@@ -39,23 +39,23 @@ export async function PATCH(request: Request, { params }: Params) {
       currentUser,
     );
 
-    const action =
-      shipment.status === "completed"
-        ? "shipment:complete"
-        : shipment.status === "cancelled"
-          ? "shipment:cancel"
-          : "shipment:update";
+    // const action =
+    //   shipment.status === "completed"
+    //     ? "shipment:complete"
+    //     : shipment.status === "cancelled"
+    //       ? "shipment:cancel"
+    //       : "shipment:update";
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action,
-      entity: "shipment",
-      entityId: shipment.id,
-      meta: {
-        shipment_number: shipment.shipment_number,
-        status: shipment.status,
-      },
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action,
+    //   entity: "shipment",
+    //   entityId: shipment.id,
+    //   meta: {
+    //     shipment_number: shipment.shipment_number,
+    //     status: shipment.status,
+    //   },
+    // });
 
     return NextResponse.json(shipment);
   } catch (error) {

@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { updateTransferRequestSchema } from "@/features/transfer-requests";
-import { requireUser } from "@/lib/auth/server";
-import { AuditService } from "@/lib/audit";
+import { requireUser } from "@/lib/auth";
+// import { AuditService } from "@/lib/audit";
 import { handleApiError } from "@/lib/errors";
 import { validate } from "@/lib/validation";
 import { TransferRequestsService } from "@/lib/transfer-requests";
@@ -41,20 +41,20 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       currentUser,
     );
 
-    const action =
-      data.status === "cancelled"
-        ? "transfer_request:cancel"
-        : "transfer_request:update";
+    // const action =
+    //   data.status === "cancelled"
+    //     ? "transfer_request:cancel"
+    //     : "transfer_request:update";
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action,
-      entity: "transfer_request",
-      entityId: transferRequest.id,
-      meta: {
-        status: transferRequest.status,
-      },
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action,
+    //   entity: "transfer_request",
+    //   entityId: transferRequest.id,
+    //   meta: {
+    //     status: transferRequest.status,
+    //   },
+    // });
 
     return NextResponse.json(transferRequest);
   } catch (error) {

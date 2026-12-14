@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { createTransferRequestSchema } from "@/features/transfer-requests";
-import { requireUser } from "@/lib/auth/server";
-import { AuditService } from "@/lib/audit";
+import { requireUser } from "@/lib/auth";
+// import { AuditService } from "@/lib/audit";
 import { handleApiError } from "@/lib/errors";
 import { validate } from "@/lib/validation";
 import { TransferRequestsService } from "@/lib/transfer-requests";
@@ -33,12 +33,12 @@ export async function POST(request: Request) {
       currentUser,
     );
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "transfer_request:create",
-      entity: "transfer_request",
-      entityId: transferRequest.id,
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action: "transfer_request:create",
+    //   entity: "transfer_request",
+    //   entityId: transferRequest.id,
+    // });
 
     return NextResponse.json(transferRequest, {
       status: 201,

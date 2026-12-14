@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 
 import { ShipmentsService } from "@/lib/shipments";
-import { requireUser } from "@/lib/auth/server";
+import { requireUser } from "@/lib/auth";
 import { handleApiError } from "@/lib/errors";
 
 type Params = {

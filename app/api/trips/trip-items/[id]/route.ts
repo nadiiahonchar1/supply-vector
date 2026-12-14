@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { updateTripItemSchema } from "@/features/trips";
-import { requireUser } from "@/lib/auth/server";
-import { AuditService } from "@/lib/audit";
+import { requireUser } from "@/lib/auth";
+// import { AuditService } from "@/lib/audit";
 import { handleApiError } from "@/lib/errors";
 import { validate } from "@/lib/validation";
 import { TripItemsService } from "@/lib/trips";
@@ -41,12 +41,12 @@ export async function PATCH(request: Request, { params }: RouteContext) {
       currentUser,
     );
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "trip:update",
-      entity: "trip_item",
-      entityId: tripItem.id,
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action: "trip:update",
+    //   entity: "trip_item",
+    //   entityId: tripItem.id,
+    // });
 
     return NextResponse.json(tripItem);
   } catch (error) {
@@ -62,12 +62,12 @@ export async function DELETE(_request: Request, { params }: RouteContext) {
 
     await TripItemsService.deleteTripItem(id, currentUser);
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "trip:update",
-      entity: "trip_item",
-      entityId: id,
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action: "trip:update",
+    //   entity: "trip_item",
+    //   entityId: id,
+    // });
 
     return NextResponse.json({
       message: "Елемент рейсу успішно видалено",

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { requireUser } from "@/lib/auth/server";
+import { requireUser } from "@/lib/auth";
 import { handleApiError } from "@/lib/errors";
 import { LogisticsDecisionsService } from "@/lib/logistics";
 import { updateLogisticsDecisionStatusSchema } from "@/features/logistics";

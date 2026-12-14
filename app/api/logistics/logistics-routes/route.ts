@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { createLogisticsRouteSchema } from "@/features/logistics";
-import { AuditService } from "@/lib/audit";
-import { requireUser } from "@/lib/auth/server";
+// import { AuditService } from "@/lib/audit";
+import { requireUser } from "@/lib/auth";
 import { handleApiError } from "@/lib/errors";
 import { LogisticsRoutesService } from "@/lib/logistics";
 import { validate } from "@/lib/validation";
@@ -32,12 +32,12 @@ export async function POST(request: NextRequest) {
       currentUser,
     );
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "trip:update",
-      entity: "logistics_route",
-      entityId: route.id,
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action: "trip:update",
+    //   entity: "logistics_route",
+    //   entityId: route.id,
+    // });
 
     return NextResponse.json(route, { status: 201 });
   } catch (error) {

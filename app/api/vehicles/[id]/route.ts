@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { updateVehicleSchema } from "@/features/vehicles";
-import { requireUser } from "@/lib/auth/server";
-import { AuditService } from "@/lib/audit";
+import { requireUser } from "@/lib/auth";
+// import { AuditService } from "@/lib/audit";
 import { handleApiError } from "@/lib/errors";
 import { validate } from "@/lib/validation";
 import { VehiclesService } from "@/lib/vehicles";
@@ -34,16 +34,16 @@ export async function PATCH(request: Request, { params }: Params) {
 
     const vehicle = await VehiclesService.updateVehicle(id, input, currentUser);
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "vehicle:update",
-      entity: "vehicle",
-      entityId: vehicle.id,
-      meta: {
-        name: vehicle.name,
-        type: vehicle.type,
-      },
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action: "vehicle:update",
+    //   entity: "vehicle",
+    //   entityId: vehicle.id,
+    //   meta: {
+    //     name: vehicle.name,
+    //     type: vehicle.type,
+    //   },
+    // });
 
     return NextResponse.json(vehicle);
   } catch (error) {

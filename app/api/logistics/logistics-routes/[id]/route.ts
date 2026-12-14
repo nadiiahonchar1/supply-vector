@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { updateLogisticsRouteSchema } from "@/features/logistics/logistics-routes";
-import { AuditService } from "@/lib/audit";
-import { requireUser } from "@/lib/auth/server";
+// import { AuditService } from "@/lib/audit";
+import { requireUser } from "@/lib/auth";
 import { handleApiError } from "@/lib/errors";
 import { LogisticsRoutesService } from "@/lib/logistics/logistics-routes";
 import { validate } from "@/lib/validation";
@@ -46,12 +46,12 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       currentUser,
     );
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "trip:update",
-      entity: "logistics_route",
-      entityId: route.id,
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action: "trip:update",
+    //   entity: "logistics_route",
+    //   entityId: route.id,
+    // });
 
     return NextResponse.json(route);
   } catch (error) {

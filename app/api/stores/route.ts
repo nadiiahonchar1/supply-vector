@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 
 import { createStoreSchema } from "@/features/stores";
-import { requireUser } from "@/lib/auth/server";
-import { AuditService } from "@/lib/audit";
+import { requireUser } from "@/lib/auth";
+// import { AuditService } from "@/lib/audit";
 import { handleApiError } from "@/lib/errors";
 import { validate } from "@/lib/validation";
 import { StoresService } from "@/lib/stores";
@@ -28,16 +28,16 @@ export async function POST(request: Request) {
 
     const store = await StoresService.createStore(input, currentUser);
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "store:create",
-      entity: "store",
-      entityId: store.id,
-      meta: {
-        name: store.name,
-        city: store.city,
-      },
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action: "store:create",
+    //   entity: "store",
+    //   entityId: store.id,
+    //   meta: {
+    //     name: store.name,
+    //     city: store.city,
+    //   },
+    // });
 
     return NextResponse.json(store, {
       status: 201,

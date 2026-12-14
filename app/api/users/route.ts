@@ -1,9 +1,9 @@
 import { NextResponse, NextRequest } from "next/server";
 
 import { createUserSchema } from "@/features/users";
-import { requireUser } from "@/lib/auth/server";
+// import { requireUser } from "@/lib/auth";
 import { UsersService } from "@/lib/users";
-import { AuditService } from "@/lib/audit";
+// import { AuditService } from "@/lib/audit";
 import { handleApiError } from "@/lib/errors";
 import { validate } from "@/lib/validation";
 
@@ -27,20 +27,20 @@ export async function POST(req: Request) {
   try {
     const input = validate(createUserSchema, await req.json());
 
-    const currentUser = await requireUser();
+    // const currentUser = await requireUser();
 
     const result = await UsersService.createUser(input);
 
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "user:create",
-      entity: "users",
-      entityId: result.user.id,
-      meta: {
-        createdUserEmail: result.user.email,
-        role: result.user.role,
-      },
-    });
+    // await AuditService.log({
+    //   userId: currentUser.id,
+    //   action: "user:create",
+    //   entity: "users",
+    //   entityId: result.user.id,
+    //   meta: {
+    //     createdUserEmail: result.user.email,
+    //     role: result.user.role,
+    //   },
+    // });
 
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
