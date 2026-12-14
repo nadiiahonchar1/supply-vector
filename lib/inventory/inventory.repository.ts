@@ -1,7 +1,15 @@
 import { sql } from "@/db";
 
+import {
+  INVENTORY_BLOCK_MOVEMENT_TYPES,
+  INVENTORY_BLOCK_REASONS,
+  INVENTORY_MOVEMENT_TYPES,
+  INVENTORY_RESERVATION_MOVEMENT_TYPES,
+} from "@/shared/constants";
+
 import type {
   InventoryAdjustmentInput,
+  InventoryBlock,
   InventoryBlockInput,
   InventoryBlockMovement,
   InventoryMovement,
@@ -27,7 +35,12 @@ type Pagination = {
   offset: number;
 };
 
-function toNumber(value: number | string): number {
+type ReservationRelease = {
+  reservation_id: string;
+  quantity: number;
+};
+
+function toInteger(value: number | string): number {
   const result = Number(value);
 
   if (!Number.isSafeInteger(result)) {
@@ -37,45 +50,155 @@ function toNumber(value: number | string): number {
   return result;
 }
 
+function toDecimal(value: number | string): number {
+  const result = Number(value);
+
+  if (!Number.isFinite(result)) {
+    throw new Error("Invalid decimal value returned by database");
+  }
+
+  return result;
+}
+
 function toDateString(value: string | Date): string {
-  return value instanceof Date ? value.toISOString() : value;
+  const date = value instanceof Date ? value : new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    throw new Error("Invalid timestamp returned by database");
+  }
+
+  return date.toISOString();
+}
+
+function assertEnum<const T extends readonly string[]>(
+  value: string,
+  allowedValues: T,
+  fieldName: string,
+): T[number] {
+  if (!(allowedValues as readonly string[]).includes(value)) {
+    throw new Error(`Invalid ${fieldName} returned by database`);
+  }
+
+  return value as T[number];
+}
+
+function getFunctionResultId(rows: unknown[], fieldName: string): string {
+  const row = rows[0] as Record<string, unknown> | undefined;
+  const value = row?.[fieldName];
+
+  if (typeof value !== "string" || value.length === 0) {
+    throw new Error(`Database function did not return ${fieldName}`);
+  }
+
+  return value;
 }
 
 function mapOverviewRow(row: InventoryOverviewDbRow): InventoryOverviewItem {
   return {
-    ...row,
-    weight_kg: Number(row.weight_kg),
-    volume_m3: Number(row.volume_m3),
-    calculated_available_quantity: toNumber(row.calculated_available_quantity),
-    available_quantity: toNumber(row.available_quantity),
-    unadjusted_available_quantity: toNumber(row.unadjusted_available_quantity),
+    inventory_id: row.inventory_id,
+    storage_point_id: row.storage_point_id,
+    storage_point_name: row.storage_point_name,
+    city: row.city,
+    storage_point_status: row.storage_point_status,
+    product_id: row.product_id,
+    sku: row.sku,
+    product_name: row.product_name,
+    weight_kg: toDecimal(row.weight_kg),
+    volume_m3: toDecimal(row.volume_m3),
+    physical_quantity: toInteger(row.physical_quantity),
+    reserved_quantity: toInteger(row.reserved_quantity),
+    blocked_quantity: toInteger(row.blocked_quantity),
+    closure_blocked_quantity: toInteger(row.closure_blocked_quantity),
+    calculated_available_quantity: toInteger(row.calculated_available_quantity),
+    available_quantity: toInteger(row.available_quantity),
+    unadjusted_available_quantity: toInteger(row.unadjusted_available_quantity),
     updated_at: toDateString(row.updated_at),
   };
 }
 
 function mapMovementRow(row: InventoryMovementDbRow): InventoryMovement {
   return {
-    ...row,
+    id: row.id,
+    inventory_id: row.inventory_id,
+    storage_point_id: row.storage_point_id,
+    product_id: row.product_id,
+    movement_type: assertEnum(
+      row.movement_type,
+      Object.values(INVENTORY_MOVEMENT_TYPES),
+      "inventory movement type",
+    ),
+    quantity: toInteger(row.quantity),
+    quantity_before: toInteger(row.quantity_before),
+    quantity_after: toInteger(row.quantity_after),
+    reference_type: row.reference_type,
+    reference_id: row.reference_id,
+    reason: row.reason,
+    accounting_act_number: row.accounting_act_number,
+    operation_key: row.operation_key,
+    created_by: row.created_by,
     created_at: toDateString(row.created_at),
-  } as InventoryMovement;
+  };
+}
+
+function mapBlockRow(row: InventoryBlockDbRow): InventoryBlock {
+  return {
+    id: row.id,
+    inventory_id: row.inventory_id,
+    reason: assertEnum(
+      row.reason,
+      Object.values(INVENTORY_BLOCK_REASONS),
+      "inventory block reason",
+    ),
+    comment: row.comment,
+    initial_quantity: toInteger(row.initial_quantity),
+    unblocked_quantity: toInteger(row.unblocked_quantity),
+    operation_key: row.operation_key,
+    created_by: row.created_by,
+    created_at: toDateString(row.created_at),
+  };
 }
 
 function mapBlockMovementRow(
   row: InventoryBlockMovementDbRow,
 ): InventoryBlockMovement {
   return {
-    ...row,
+    id: row.id,
+    block_id: row.block_id,
+    movement_type: assertEnum(
+      row.movement_type,
+      Object.values(INVENTORY_BLOCK_MOVEMENT_TYPES),
+      "inventory block movement type",
+    ),
+    quantity: toInteger(row.quantity),
+    reference_type: row.reference_type,
+    reference_id: row.reference_id,
+    reason: row.reason,
+    comment: row.comment,
+    operation_key: row.operation_key,
+    created_by: row.created_by,
     created_at: toDateString(row.created_at),
-  } as InventoryBlockMovement;
+  };
 }
 
 function mapReservationMovementRow(
   row: InventoryReservationMovementDbRow,
 ): InventoryReservationMovement {
   return {
-    ...row,
+    id: row.id,
+    reservation_id: row.reservation_id,
+    movement_type: assertEnum(
+      row.movement_type,
+      Object.values(INVENTORY_RESERVATION_MOVEMENT_TYPES),
+      "inventory reservation movement type",
+    ),
+    quantity: toInteger(row.quantity),
+    reference_type: row.reference_type,
+    reference_id: row.reference_id,
+    reason: row.reason,
+    operation_key: row.operation_key,
+    created_by: row.created_by,
     created_at: toDateString(row.created_at),
-  } as InventoryReservationMovement;
+  };
 }
 
 function mapReceiptRows(
@@ -108,7 +231,7 @@ function mapReceiptRows(
       sku: row.sku,
       product_name: row.product_name,
       supplier_name: row.supplier_name,
-      quantity: row.quantity,
+      quantity: toInteger(row.quantity),
       item_comment: row.item_comment,
     });
   }
@@ -118,7 +241,7 @@ function mapReceiptRows(
 
 function mapReservationReleases(
   releases: InventoryBlockInput["reservationReleases"],
-): Array<{ reservation_id: string; quantity: number }> {
+): ReservationRelease[] {
   return releases.map((release) => ({
     reservation_id: release.reservationId,
     quantity: release.quantity,
@@ -201,7 +324,10 @@ export const inventoryRepository = {
     return (rows as unknown as InventoryMovementDbRow[]).map(mapMovementRow);
   },
 
-  async getBlocks(inventoryId: string, pagination: Pagination) {
+  async getBlocks(
+    inventoryId: string,
+    pagination: Pagination,
+  ): Promise<InventoryBlock[]> {
     const rows = await sql`
       SELECT
         id,
@@ -220,10 +346,7 @@ export const inventoryRepository = {
       OFFSET ${pagination.offset}
     `;
 
-    return (rows as unknown as InventoryBlockDbRow[]).map((row) => ({
-      ...row,
-      created_at: toDateString(row.created_at),
-    }));
+    return (rows as unknown as InventoryBlockDbRow[]).map(mapBlockRow);
   },
 
   async getBlockMovements(
@@ -351,7 +474,7 @@ export const inventoryRepository = {
       ) AS receipt_id
     `;
 
-    return (rows[0] as { receipt_id: string }).receipt_id;
+    return getFunctionResultId(rows, "receipt_id");
   },
 
   async blockInventory(
@@ -374,7 +497,7 @@ export const inventoryRepository = {
       ) AS block_id
     `;
 
-    return (rows[0] as { block_id: string }).block_id;
+    return getFunctionResultId(rows, "block_id");
   },
 
   async unblockInventory(
@@ -391,7 +514,7 @@ export const inventoryRepository = {
       ) AS movement_id
     `;
 
-    return (rows[0] as { movement_id: string }).movement_id;
+    return getFunctionResultId(rows, "movement_id");
   },
 
   async adjustInventory(
@@ -414,20 +537,20 @@ export const inventoryRepository = {
       ) AS movement_id
     `;
 
-    return (rows[0] as { movement_id: string }).movement_id;
-    },
-  
+    return getFunctionResultId(rows, "movement_id");
+  },
+
   async confirmStoragePointOperation(
     input: InventoryOperationConfirmationInput,
     userId: string,
   ): Promise<string> {
     const employees = await sql`
-    SELECT id
-    FROM employees
-    WHERE user_id = ${userId}::UUID
-      AND is_active = TRUE
-    LIMIT 1
-  `;
+      SELECT id
+      FROM employees
+      WHERE user_id = ${userId}::UUID
+        AND is_active = TRUE
+      LIMIT 1
+    `;
 
     const employee = employees[0] as { id: string } | undefined;
 
@@ -436,15 +559,15 @@ export const inventoryRepository = {
     }
 
     const rows = await sql`
-    SELECT public.confirm_storage_point_operation(
-      ${input.storagePointId}::UUID,
-      ${input.operationType},
-      ${input.operationKey}::UUID,
-      ${employee.id}::UUID,
-      ${input.comment ?? null}
-    ) AS confirmation_id
-  `;
+      SELECT public.confirm_storage_point_operation(
+        ${input.storagePointId}::UUID,
+        ${input.operationType},
+        ${input.operationKey}::UUID,
+        ${employee.id}::UUID,
+        ${input.comment ?? null}
+      ) AS confirmation_id
+    `;
 
-    return (rows[0] as { confirmation_id: string }).confirmation_id;
+    return getFunctionResultId(rows, "confirmation_id");
   },
 };
