@@ -1,400 +1,334 @@
-import { sql } from "@/db";
-import { INVENTORY_TEXT } from "@/features/inventory";
-import { PERMISSIONS, hasPermission } from "@/lib/auth";
-import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { AuditService } from "@/lib/audit/audit.service";
+import { requireUser } from "@/lib/auth/permissions";
+import { ConflictError, NotFoundError, ValidationError } from "@/lib/errors";
+import { validate } from "@/lib/validation";
 
-import type { CurrentUser } from "@/features/auth";
+import {
+  inventoryAdjustmentSchema,
+  inventoryBlockSchema,
+  inventoryOperationConfirmationSchema,
+  inventoryReceiptSchema,
+  inventoryUnblockSchema,
+} from "@/shared/validation";
+
 import type {
-  AdjustInventoryInput,
-  CreateInventoryInput,
-  Inventory,
-  InventoryFilters,
-  InventoryWithDetails,
-  UpdateInventoryInput,
-} from "@/features/inventory";
+  InventoryAdjustmentInput,
+  InventoryBlockInput,
+  InventoryOperationConfirmationInput,
+  InventoryReceiptInput,
+  InventoryUnblockInput,
+} from "@/shared/types";
 
-export class InventoryService {
-  static async getInventory(
-    currentUser: CurrentUser,
-    filters: InventoryFilters = {},
-  ): Promise<InventoryWithDetails[]> {
-    if (!hasPermission(currentUser.role, PERMISSIONS.INVENTORY_VIEW)) {
-      throw new ForbiddenError(INVENTORY_TEXT.error.forbidden_view);
-    }
+import { inventoryRepository } from "./inventory.repository";
 
-    const result = await sql`
-  SELECT
-    i.id,
-    i.store_id,
-    i.product_id,
-    i.quantity,
-    i.reserved_quantity,
-    i.min_stock,
-    i.max_stock,
-    i.created_at,
-    i.updated_at,
+type PaginationInput = {
+  limit?: number;
+  offset?: number;
+};
 
-    s.name AS store_name,
-    s.city,
+type OverviewFilters = {
+  storagePointId?: string;
+  productId?: string;
+  pagination?: PaginationInput;
+};
 
-    p.name AS product_name,
-    p.sku
-  FROM inventory i
-  JOIN stores s
-    ON s.id = i.store_id
-  JOIN products p
-    ON p.id = i.product_id
-  WHERE
-    (${filters.store_id ?? null}::uuid IS NULL
-      OR i.store_id = ${filters.store_id ?? null}::uuid)
-    AND (${filters.product_id ?? null}::uuid IS NULL
-      OR i.product_id = ${filters.product_id ?? null}::uuid)
-    AND (${filters.city ?? null}::text IS NULL
-      OR s.city ILIKE ${filters.city ? `%${filters.city}%` : null})
-    AND (
-      ${filters.low_stock ?? null}::boolean IS NULL
-      OR (
-        ${filters.low_stock ?? null}::boolean = TRUE
-        AND i.quantity < i.min_stock
-      )
-      OR (
-        ${filters.low_stock ?? null}::boolean = FALSE
-        AND i.quantity >= i.min_stock
-      )
-    )
-  ORDER BY s.name, p.name
-`;
+function getPagination(input?: PaginationInput) {
+  const limit = input?.limit ?? 100;
+  const offset = input?.offset ?? 0;
 
-    return result as InventoryWithDetails[];
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 500 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    throw new ValidationError("Invalid pagination parameters");
   }
 
-  static async getInventoryById(
-    id: string,
-    currentUser: CurrentUser,
-  ): Promise<Inventory> {
-    if (!hasPermission(currentUser.role, PERMISSIONS.INVENTORY_VIEW)) {
-      throw new ForbiddenError(INVENTORY_TEXT.error.forbidden_view);
+  return { limit, offset };
+}
+
+function getDatabaseErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  return String(error);
+}
+
+function mapInventoryError(error: unknown): never {
+  const message = getDatabaseErrorMessage(error);
+
+  if (
+    message.includes("INVENTORY_RECORD_NOT_FOUND") ||
+    message.includes("INVENTORY_BLOCK_NOT_FOUND") ||
+    message.includes("STORAGE_POINT_NOT_FOUND") ||
+    message.includes("PRODUCT_NOT_FOUND")
+  ) {
+    throw new NotFoundError("Inventory resource not found");
+  }
+
+  if (
+    message.includes("IDEMPOTENCY_KEY_REUSED") ||
+    message.includes("STORAGE_POINT_CLOSED") ||
+    message.includes(
+      "ACTIVE_STORAGE_POINT_RESPONSIBLE_CONFIRMATION_REQUIRED",
+    ) ||
+    message.includes("ACTIVE_STORAGE_POINT_RESPONSIBLE_REQUIRED") ||
+    message.includes("CONFIRMATION_REQUIRES_UNAVAILABLE_STORAGE_POINT") ||
+    message.includes("DUPLICATE_RECEIPT_PRODUCT") ||
+    message.includes("uq_inventory_receipts")
+  ) {
+    throw new ConflictError("Inventory operation cannot be completed");
+  }
+
+  if (
+    message.includes("INVALID_") ||
+    message.includes("_REQUIRED") ||
+    message.includes("_TOO_LONG")
+  ) {
+    throw new ValidationError("Invalid inventory operation");
+  }
+
+  throw error;
+}
+
+async function executeInventoryOperation<T>(
+  operation: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    mapInventoryError(error);
+  }
+}
+
+export const inventoryService = {
+  async getOverview(filters?: OverviewFilters) {
+    await requireUser();
+
+    if (
+      filters?.storagePointId &&
+      !/^[0-9a-f-]{36}$/i.test(filters.storagePointId)
+    ) {
+      throw new ValidationError("Invalid storage point ID");
     }
 
-    const result = await sql`
-      SELECT
-        id,
-        store_id,
-        product_id,
-        quantity,
-        reserved_quantity,
-        min_stock,
-        max_stock,
-        created_at,
-        updated_at
-      FROM inventory
-      WHERE id = ${id}
-      LIMIT 1
-    `;
+    if (filters?.productId && !/^[0-9a-f-]{36}$/i.test(filters.productId)) {
+      throw new ValidationError("Invalid product ID");
+    }
 
-    const inventory = result[0] as Inventory | undefined;
+    const pagination = getPagination(filters?.pagination);
+
+    return inventoryRepository.getOverview({
+      storagePointId: filters?.storagePointId,
+      productId: filters?.productId,
+      pagination,
+    });
+  },
+
+  async getOverviewById(inventoryId: string) {
+    await requireUser();
+
+    const inventory = await inventoryRepository.getOverviewById(inventoryId);
 
     if (!inventory) {
-      throw new NotFoundError(INVENTORY_TEXT.error.empty_inventory);
+      throw new NotFoundError("Inventory record not found");
     }
 
     return inventory;
-  }
+  },
 
-  static async createInventory(
-    data: CreateInventoryInput,
-    currentUser: CurrentUser,
-  ): Promise<Inventory> {
-    if (!hasPermission(currentUser.role, PERMISSIONS.INVENTORY_CREATE)) {
-      throw new ForbiddenError(INVENTORY_TEXT.error.forbidden_create);
+  async getMovements(inventoryId: string, paginationInput?: PaginationInput) {
+    await requireUser();
+
+    return inventoryRepository.getMovements(
+      inventoryId,
+      getPagination(paginationInput),
+    );
+  },
+
+  async getBlocks(inventoryId: string, paginationInput?: PaginationInput) {
+    await requireUser();
+
+    return inventoryRepository.getBlocks(
+      inventoryId,
+      getPagination(paginationInput),
+    );
+  },
+
+  async getBlockMovements(blockId: string, paginationInput?: PaginationInput) {
+    await requireUser();
+
+    return inventoryRepository.getBlockMovements(
+      blockId,
+      getPagination(paginationInput),
+    );
+  },
+
+  async getReservationMovements(
+    reservationId: string,
+    paginationInput?: PaginationInput,
+  ) {
+    await requireUser();
+
+    return inventoryRepository.getReservationMovements(
+      reservationId,
+      getPagination(paginationInput),
+    );
+  },
+
+  async getReceipts(storagePointId: string, paginationInput?: PaginationInput) {
+    await requireUser();
+
+    return inventoryRepository.getReceipts(
+      storagePointId,
+      getPagination(paginationInput),
+    );
+  },
+
+  async getReceiptById(receiptId: string) {
+    await requireUser();
+
+    const receipt = await inventoryRepository.getReceiptById(receiptId);
+
+    if (!receipt) {
+      throw new NotFoundError("Inventory receipt not found");
     }
 
-    const storeResult = await sql`
-      SELECT
-        id,
-        is_active
-      FROM stores
-      WHERE id = ${data.store_id}
-      LIMIT 1
-    `;
+    return receipt;
+  },
 
-    const store = storeResult[0] as
-      | {
-          id: string;
-          is_active: boolean;
-        }
-      | undefined;
+  async confirmOperation(rawInput: InventoryOperationConfirmationInput) {
+    const user = await requireUser();
 
-    if (!store) {
-      throw new NotFoundError(INVENTORY_TEXT.error.store_not_found);
-    }
+    const input = validate(inventoryOperationConfirmationSchema, rawInput);
 
-    if (!store.is_active) {
-      throw new ValidationError(INVENTORY_TEXT.error.store_inactive);
-    }
+    return executeInventoryOperation(async () => {
+      const confirmationId =
+        await inventoryRepository.confirmStoragePointOperation(input, user.id);
 
-    const productResult = await sql`
-      SELECT
-        id,
-        is_active
-      FROM products
-      WHERE id = ${data.product_id}
-      LIMIT 1
-    `;
+      await AuditService.log({
+        userId: user.id,
+        action: "inventory:confirm",
+        entityType: "storage_point_operation_confirmation",
+        entityId: confirmationId,
+        metadata: {
+          storagePointId: input.storagePointId,
+          operationType: input.operationType,
+          operationKey: input.operationKey,
+        },
+      });
 
-    const product = productResult[0] as
-      | {
-          id: string;
-          is_active: boolean;
-        }
-      | undefined;
+      return confirmationId;
+    });
+  },
 
-    if (!product) {
-      throw new NotFoundError(INVENTORY_TEXT.error.product_not_found);
-    }
+  async registerReceipt(rawInput: InventoryReceiptInput) {
+    const user = await requireUser();
 
-    if (!product.is_active) {
-      throw new ValidationError(INVENTORY_TEXT.error.product_inactive);
-    }
+    const input = validate(inventoryReceiptSchema, rawInput);
 
-    if (
-      data.max_stock !== null &&
-      data.max_stock !== undefined &&
-      data.min_stock !== undefined &&
-      data.max_stock < data.min_stock
-    ) {
-      throw new ValidationError(
-        INVENTORY_TEXT.error.max_stock_less_than_min_stock,
+    return executeInventoryOperation(async () => {
+      const receiptId = await inventoryRepository.registerReceipt(
+        input,
+        user.id,
       );
-    }
 
-    try {
-      const result = await sql`
-        INSERT INTO inventory (
-          store_id,
-          product_id,
-          quantity,
-          reserved_quantity,
-          min_stock,
-          max_stock,
-          created_at,
-          updated_at
-        )
-        VALUES (
-          ${data.store_id},
-          ${data.product_id},
-          0,
-          0,
-          ${data.min_stock ?? 0},
-          ${data.max_stock ?? null},
-          NOW(),
-          NOW()
-        )
-        RETURNING
-          id,
-          store_id,
-          product_id,
-          quantity,
-          reserved_quantity,
-          min_stock,
-          max_stock,
-          created_at,
-          updated_at
-      `;
+      await AuditService.log({
+        userId: user.id,
+        action: "inventory:receipt",
+        entityType: "inventory_receipt",
+        entityId: receiptId,
+        newValues: {
+          storagePointId: input.storagePointId,
+          receiptNumber: input.receiptNumber,
+          items: input.items,
+        },
+      });
 
-      return result[0] as Inventory;
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "23505") {
-        throw new ValidationError(
-          INVENTORY_TEXT.error.inventory_already_exists,
-        );
-      }
+      return receiptId;
+    });
+  },
 
-      throw error;
-    }
-  }
+  async blockInventory(rawInput: InventoryBlockInput) {
+    const user = await requireUser();
 
-  static async updateInventory(
-    id: string,
-    data: UpdateInventoryInput,
-    currentUser: CurrentUser,
-  ): Promise<Inventory> {
-    if (!hasPermission(currentUser.role, PERMISSIONS.INVENTORY_UPDATE)) {
-      throw new ForbiddenError(INVENTORY_TEXT.error.forbidden_update);
-    }
+    const input = validate(inventoryBlockSchema, rawInput);
 
-    const currentResult = await sql`
-      SELECT
-        id,
-        min_stock,
-        max_stock
-      FROM inventory
-      WHERE id = ${id}
-      LIMIT 1
-    `;
+    return executeInventoryOperation(async () => {
+      const blockId = await inventoryRepository.blockInventory(input, user.id);
 
-    const current = currentResult[0] as
-      | {
-          id: string;
-          min_stock: number;
-          max_stock: number | null;
-        }
-      | undefined;
+      await AuditService.log({
+        userId: user.id,
+        action: "inventory:block",
+        entityType: "inventory_block",
+        entityId: blockId,
+        newValues: {
+          inventoryId: input.inventoryId,
+          quantity: input.quantity,
+          reason: input.reason,
+          comment: input.comment ?? null,
+        },
+      });
 
-    if (!current) {
-      throw new NotFoundError(INVENTORY_TEXT.error.empty_inventory);
-    }
+      return blockId;
+    });
+  },
 
-    const minStock = data.min_stock ?? current.min_stock;
+  async unblockInventory(rawInput: InventoryUnblockInput) {
+    const user = await requireUser();
 
-    const maxStock =
-      data.max_stock !== undefined ? data.max_stock : current.max_stock;
+    const input = validate(inventoryUnblockSchema, rawInput);
 
-    if (maxStock !== null && maxStock < minStock) {
-      throw new ValidationError(
-        INVENTORY_TEXT.error.max_stock_less_than_min_stock,
+    return executeInventoryOperation(async () => {
+      const movementId = await inventoryRepository.unblockInventory(
+        input,
+        user.id,
       );
-    }
 
-    const result = await sql`
-      UPDATE inventory
-      SET
-        min_stock = ${minStock},
-        max_stock = ${maxStock},
-        updated_at = NOW()
-      WHERE id = ${id}
-      RETURNING
-        id,
-        store_id,
-        product_id,
-        quantity,
-        reserved_quantity,
-        min_stock,
-        max_stock,
-        created_at,
-        updated_at
-    `;
+      await AuditService.log({
+        userId: user.id,
+        action: "inventory:unblock",
+        entityType: "inventory_block_movement",
+        entityId: movementId,
+        newValues: {
+          blockId: input.blockId,
+          quantity: input.quantity,
+          reason: input.reason,
+        },
+      });
 
-    return result[0] as Inventory;
-  }
+      return movementId;
+    });
+  },
 
-  static async adjustInventory(
-    id: string,
-    data: AdjustInventoryInput,
-    currentUser: CurrentUser,
-  ): Promise<Inventory> {
-    if (!hasPermission(currentUser.role, PERMISSIONS.INVENTORY_ADJUST)) {
-      throw new ForbiddenError(INVENTORY_TEXT.error.forbidden_adjust);
-    }
+  async adjustInventory(rawInput: InventoryAdjustmentInput) {
+    const user = await requireUser();
 
-    const result = await sql`
-      WITH updated_inventory AS (
-        UPDATE inventory
-        SET
-          quantity = quantity + ${data.quantity_change},
-          updated_at = NOW()
-        WHERE id = ${id}
-          AND quantity + ${data.quantity_change} >= reserved_quantity
-          AND (
-            max_stock IS NULL
-            OR quantity + ${data.quantity_change} <= max_stock
-          )
-        RETURNING
-          id,
-          store_id,
-          product_id,
-          quantity - ${data.quantity_change} AS quantity_before,
-          quantity AS quantity_after,
-          quantity,
-          reserved_quantity,
-          min_stock,
-          max_stock,
-          created_at,
-          updated_at
-      ),
+    const input = validate(inventoryAdjustmentSchema, rawInput);
 
-      created_movement AS (
-        INSERT INTO inventory_movements (
-          store_id,
-          product_id,
-          quantity_change,
-          quantity_before,
-          quantity_after,
-          movement_type,
-          created_by,
-          created_at
-        )
-        SELECT
-          store_id,
-          product_id,
-          ${data.quantity_change},
-          quantity_before,
-          quantity_after,
-          ${data.movement_type},
-          ${currentUser.id},
-          NOW()
-        FROM updated_inventory
-        RETURNING id
-      )
+    return executeInventoryOperation(async () => {
+      const movementId = await inventoryRepository.adjustInventory(
+        input,
+        user.id,
+      );
 
-      SELECT
-        ui.id,
-        ui.store_id,
-        ui.product_id,
-        ui.quantity,
-        ui.reserved_quantity,
-        ui.min_stock,
-        ui.max_stock,
-        ui.created_at,
-        ui.updated_at
-      FROM updated_inventory ui
-      LEFT JOIN created_movement cm
-        ON TRUE
-    `;
+      await AuditService.log({
+        userId: user.id,
+        action: "inventory:adjust",
+        entityType: "inventory_movement",
+        entityId: movementId,
+        newValues: {
+          inventoryId: input.inventoryId,
+          actualQuantity: input.actualQuantity,
+          reason: input.reason,
+          accountingActNumber: input.accountingActNumber ?? null,
+        },
+      });
 
-    if (result.length === 0) {
-      const inventoryResult = await sql`
-        SELECT id, quantity, reserved_quantity, max_stock
-        FROM inventory
-        WHERE id = ${id}
-        LIMIT 1
-      `;
-
-      if (inventoryResult.length === 0) {
-        throw new NotFoundError(INVENTORY_TEXT.error.empty_inventory);
-      }
-
-      const inventory = inventoryResult[0] as {
-        id: string;
-        quantity: number;
-        reserved_quantity: number;
-        max_stock: number | null;
-      };
-
-      const nextQuantity = inventory.quantity + data.quantity_change;
-
-      if (data.quantity_change < 0 && nextQuantity < 0) {
-        throw new ValidationError(INVENTORY_TEXT.error.insufficient_quantity);
-      }
-
-      if (
-        data.quantity_change < 0 &&
-        nextQuantity < inventory.reserved_quantity
-      ) {
-        throw new ValidationError(INVENTORY_TEXT.error.below_reserved_quantity);
-      }
-
-      if (
-        data.quantity_change > 0 &&
-        inventory.max_stock !== null &&
-        inventory.quantity + data.quantity_change > inventory.max_stock
-      ) {
-        throw new ValidationError(INVENTORY_TEXT.error.invalid_quantity_change);
-      }
-
-      throw new ValidationError(INVENTORY_TEXT.error.invalid_quantity_change);
-    }
-
-    return result[0] as Inventory;
-  }
-}
+      return movementId;
+    });
+  },
+};
