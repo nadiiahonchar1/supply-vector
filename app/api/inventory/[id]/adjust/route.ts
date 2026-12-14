@@ -1,11 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { adjustInventorySchema } from "@/features/inventory";
-import { InventoryService } from "@/lib/inventory";
-import { AuditService } from "@/lib/audit";
-import { validate } from "@/lib/validation";
-import { requireUser } from "@/lib/auth/server";
 import { handleApiError } from "@/lib/errors";
+import { inventoryService } from "@/lib/inventory";
 
 type RouteContext = {
   params: Promise<{
@@ -15,31 +11,15 @@ type RouteContext = {
 
 export async function POST(request: NextRequest, context: RouteContext) {
   try {
-    const currentUser = await requireUser();
     const { id } = await context.params;
     const body = await request.json();
 
-    const input = validate(adjustInventorySchema, body);
-
-    const inventory = await InventoryService.adjustInventory(
-      id,
-      input,
-      currentUser,
-    );
-
-    await AuditService.log({
-      userId: currentUser.id,
-      action: "inventory:adjust",
-      entity: "inventory",
-      entityId: inventory.id,
-      meta: {
-        quantity_change: input.quantity_change,
-        movement_type: input.movement_type,
-        quantity_after: inventory.quantity,
-      },
+    const movementId = await inventoryService.adjustInventory({
+      ...body,
+      inventoryId: id,
     });
 
-    return NextResponse.json(inventory);
+    return NextResponse.json({ movementId }, { status: 201 });
   } catch (error) {
     return handleApiError(error);
   }
