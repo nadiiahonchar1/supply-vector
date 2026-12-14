@@ -1,3 +1,7 @@
+type DbInteger = number | string;
+type DbDecimal = number | string;
+type DbTimestamp = string | Date;
+
 export type InventoryOverviewDbRow = {
   inventory_id: string;
   storage_point_id: string;
@@ -7,16 +11,16 @@ export type InventoryOverviewDbRow = {
   product_id: string;
   sku: string;
   product_name: string;
-  weight_kg: number | string;
-  volume_m3: number | string;
-  physical_quantity: number;
-  reserved_quantity: number;
-  blocked_quantity: number;
-  closure_blocked_quantity: number;
-  calculated_available_quantity: number | string;
-  available_quantity: number | string;
-  unadjusted_available_quantity: number | string;
-  updated_at: string | Date;
+  weight_kg: DbDecimal;
+  volume_m3: DbDecimal;
+  physical_quantity: DbInteger;
+  reserved_quantity: DbInteger;
+  blocked_quantity: DbInteger;
+  closure_blocked_quantity: DbInteger;
+  calculated_available_quantity: DbInteger;
+  available_quantity: DbInteger;
+  unadjusted_available_quantity: DbInteger;
+  updated_at: DbTimestamp;
 };
 
 export type InventoryMovementDbRow = {
@@ -25,16 +29,16 @@ export type InventoryMovementDbRow = {
   storage_point_id: string;
   product_id: string;
   movement_type: string;
-  quantity: number;
-  quantity_before: number;
-  quantity_after: number;
+  quantity: DbInteger;
+  quantity_before: DbInteger;
+  quantity_after: DbInteger;
   reference_type: string | null;
   reference_id: string | null;
   reason: string | null;
   accounting_act_number: string | null;
   operation_key: string | null;
   created_by: string;
-  created_at: string | Date;
+  created_at: DbTimestamp;
 };
 
 export type InventoryBlockDbRow = {
@@ -42,38 +46,38 @@ export type InventoryBlockDbRow = {
   inventory_id: string;
   reason: string;
   comment: string | null;
-  initial_quantity: number;
-  unblocked_quantity: number;
+  initial_quantity: DbInteger;
+  unblocked_quantity: DbInteger;
   operation_key: string | null;
   created_by: string;
-  created_at: string | Date;
+  created_at: DbTimestamp;
 };
 
 export type InventoryBlockMovementDbRow = {
   id: string;
   block_id: string;
   movement_type: string;
-  quantity: number;
+  quantity: DbInteger;
   reference_type: string | null;
   reference_id: string | null;
   reason: string | null;
   comment: string | null;
   operation_key: string | null;
   created_by: string;
-  created_at: string | Date;
+  created_at: DbTimestamp;
 };
 
 export type InventoryReservationMovementDbRow = {
   id: string;
   reservation_id: string;
   movement_type: string;
-  quantity: number;
+  quantity: DbInteger;
   reference_type: string | null;
   reference_id: string | null;
   reason: string | null;
   operation_key: string | null;
   created_by: string;
-  created_at: string | Date;
+  created_at: DbTimestamp;
 };
 
 export type InventoryReceiptDetailsDbRow = {
@@ -82,14 +86,14 @@ export type InventoryReceiptDetailsDbRow = {
   storage_point_id: string;
   storage_point_name: string;
   created_by: string;
-  received_at: string | Date;
-  created_at: string | Date;
+  received_at: DbTimestamp;
+  created_at: DbTimestamp;
   comment: string | null;
   receipt_item_id: string;
   product_id: string;
   sku: string;
   product_name: string;
   supplier_name: string;
-  quantity: number;
+  quantity: DbInteger;
   item_comment: string | null;
 };
