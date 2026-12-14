@@ -10,6 +10,7 @@ import type {
   inventoryBlockSchema,
   inventoryReceiptSchema,
   inventoryUnblockSchema,
+  inventoryOperationConfirmationSchema,
 } from "@/shared/validation";
 
 import type { z } from "zod";
@@ -128,3 +129,7 @@ export type InventoryReservationReleaseInput = {
   reservationId: string;
   quantity: number;
 };
+
+export type InventoryOperationConfirmationInput = z.infer<
+  typeof inventoryOperationConfirmationSchema
+>;
