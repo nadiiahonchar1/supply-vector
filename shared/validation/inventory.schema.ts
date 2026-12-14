@@ -151,3 +151,18 @@ export const inventoryAdjustmentSchema = z.object({
     .max(INVENTORY_LIMITS.MAX_RECEIPT_NUMBER_LENGTH)
     .optional(),
 });
+
+export const inventoryOperationConfirmationSchema = z.object({
+  storagePointId: uuidSchema,
+
+  operationType: z.enum([
+    "inventory_block",
+    "inventory_unblock",
+    "inventory_adjustment",
+    "inventory_receipt",
+  ]),
+
+  operationKey: uuidSchema,
+
+  comment: commentSchema,
+});
