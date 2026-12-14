@@ -2,7 +2,7 @@ import { ROLE_HIERARCHY } from "@/shared/constants";
 import type { CurrentUser, PermissionCode, Role } from "@/shared/types";
 
 import { ForbiddenError, UnauthorizedError } from "@/lib/errors";
-import { getCurrentUser } from "@/lib/auth/server";
+import { getCurrentUser } from "@/lib/auth/get-current-user";
 
 export function hasRole(user: CurrentUser, role: Role): boolean {
   return user.roles.includes(role);

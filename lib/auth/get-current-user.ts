@@ -1,6 +1,6 @@
 import { cache } from "react";
 import { sql } from "@/db";
-import { getSessionFromCookie } from "@/lib/auth/server";
+import { getSessionFromCookie } from "@/lib/auth/session";
 import { ROLES } from "@/shared/constants/roles";
 
 import type { CurrentUser, Role } from "@/shared/types/auth";
