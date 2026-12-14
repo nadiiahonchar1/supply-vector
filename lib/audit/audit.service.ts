@@ -1,6 +1,6 @@
 import { sql } from "@/db";
 
-import type { AuditLogInput } from "@/lib/audit";
+import type { AuditLogInput } from "@/lib/audit/audit.types";
 
 export class AuditService {
   static async log(input: AuditLogInput): Promise<void> {

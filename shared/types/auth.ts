@@ -4,6 +4,8 @@ export type Role = (typeof ROLES)[keyof typeof ROLES];
 
 export type PermissionCode = string;
 
+export type Permission = PermissionCode;
+
 export type AuthUser = {
   id: string;
   roles: Role[];
