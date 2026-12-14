@@ -30,8 +30,8 @@ type Pagination = {
 function toNumber(value: number | string): number {
   const result = Number(value);
 
-  if (!Number.isSafeInteger(result) && !Number.isFinite(result)) {
-    throw new Error("Invalid numeric value returned by database");
+  if (!Number.isSafeInteger(result)) {
+    throw new Error("Invalid integer value returned by database");
   }
 
   return result;
