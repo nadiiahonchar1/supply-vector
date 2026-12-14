@@ -10,6 +10,7 @@ import type {
   InventoryReceiptInput,
   InventoryReservationMovement,
   InventoryUnblockInput,
+  InventoryOperationConfirmationInput,
 } from "@/shared/types";
 
 import type {
@@ -414,5 +415,36 @@ export const inventoryRepository = {
     `;
 
     return (rows[0] as { movement_id: string }).movement_id;
+    },
+  
+  async confirmStoragePointOperation(
+    input: InventoryOperationConfirmationInput,
+    userId: string,
+  ): Promise<string> {
+    const employees = await sql`
+    SELECT id
+    FROM employees
+    WHERE user_id = ${userId}::UUID
+      AND is_active = TRUE
+    LIMIT 1
+  `;
+
+    const employee = employees[0] as { id: string } | undefined;
+
+    if (!employee) {
+      throw new Error("ACTIVE_EMPLOYEE_REQUIRED");
+    }
+
+    const rows = await sql`
+    SELECT public.confirm_storage_point_operation(
+      ${input.storagePointId}::UUID,
+      ${input.operationType},
+      ${input.operationKey}::UUID,
+      ${employee.id}::UUID,
+      ${input.comment ?? null}
+    ) AS confirmation_id
+  `;
+
+    return (rows[0] as { confirmation_id: string }).confirmation_id;
   },
 };
