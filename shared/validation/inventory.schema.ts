@@ -148,7 +148,6 @@ export const inventoryAdjustmentSchema = z.object({
     .string()
     .trim()
     .min(1)
-    .max(INVENTORY_LIMITS.MAX_RECEIPT_NUMBER_LENGTH)
     .optional(),
 });
 
@@ -164,5 +163,5 @@ export const inventoryOperationConfirmationSchema = z.object({
 
   operationKey: uuidSchema,
 
-  comment: commentSchema,
+  comment: z.string().trim().min(1).optional(),
 });
