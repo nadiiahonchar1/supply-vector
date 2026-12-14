@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { ValidationError } from "@/lib/errors";
-import { handleApiError } from "@/lib/errors";
+import { ValidationError, handleApiError } from "@/lib/errors";
 import { inventoryService } from "@/lib/inventory";
 
 export async function GET(request: NextRequest) {
