@@ -34,7 +34,10 @@ export type AuditAction =
   | "trip:departure"
   | "trip:completion"
   | "trip:incident"
-  | "trip:expense";
+  | "trip:expense"
+  | "inventory:block"
+  | "inventory:unblock"
+  | "inventory:confirm";
 
 export type AuditLogInput = {
   userId?: string | null;
