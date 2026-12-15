@@ -1,4 +1,4 @@
-import type { Role } from "@/features/auth";
+import type { Role } from "@/shared/types";
 
 // =====================================
 // USERS
