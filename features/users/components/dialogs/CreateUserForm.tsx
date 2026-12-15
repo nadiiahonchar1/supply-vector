@@ -11,7 +11,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui";
-import { ROLES } from "@/lib/auth";
+import { ROLES } from "@/shared/constants";
+import type { Role } from "@/shared/types";
 import { useCreateUser, createUserSchema, USERS_TEXT } from "@/features/users";
 
 import type { CreateUserInput } from "@/features/users";
@@ -20,7 +21,7 @@ type Props = {
   onSuccess: (temporaryPassword: string) => void;
 };
 
-const ROLE_OPTIONS = Object.values(ROLES).map((role) => ({
+const ROLE_OPTIONS = (Object.values(ROLES) as Role[]).map((role) => ({
   value: role,
   label: USERS_TEXT.role[role],
 }));
