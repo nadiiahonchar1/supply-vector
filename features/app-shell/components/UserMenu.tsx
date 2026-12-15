@@ -36,7 +36,7 @@ export function UserMenu() {
             <div className="text-sm font-medium">{getUserFullName(user)}</div>
 
             <div className="text-xs text-muted-foreground">
-              {getRoleLabel(user.role)}
+              {user.roles.map(getRoleLabel).join(", ")}
             </div>
           </div>
         </button>
