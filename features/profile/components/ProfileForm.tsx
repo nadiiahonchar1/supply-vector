@@ -42,7 +42,13 @@ export function ProfileForm() {
   async function onSubmit(data: UpdateProfileInput) {
     const updatedUser = await updateProfile(data);
 
-    setUser(updatedUser);
+    if (user) {
+      setUser({
+        ...user,
+        first_name: updatedUser.first_name,
+        last_name: updatedUser.last_name,
+      });
+    }
 
     toast.success(PROFILE_TEXT.toast_masages.success);
   }
