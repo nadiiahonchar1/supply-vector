@@ -37,7 +37,9 @@ export type AuditAction =
   | "trip:expense"
   | "inventory:block"
   | "inventory:unblock"
-  | "inventory:confirm";
+  | "inventory:confirm"
+  | "storage_point_responsible:assign"
+  | "storage_point_responsible:end";
 
 export type AuditLogInput = {
   userId?: string | null;
