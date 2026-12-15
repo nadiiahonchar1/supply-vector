@@ -1,20 +1,21 @@
-import { canManageRole, roleHierarchy } from "@/lib/auth";
-import type { Role } from "@/features/auth";
+import { ROLE_HIERARCHY } from "@/shared/constants";
+import type { Role } from "@/shared/types";
+import { canManageRole } from "./role.policy";
 
 export class UserPolicy {
-  static canViewUsers(role: Role) {
-    return roleHierarchy[role] >= roleHierarchy.manager;
+  static canViewUsers(role: Role): boolean {
+    return ROLE_HIERARCHY[role] >= ROLE_HIERARCHY.manager;
   }
 
-  static canCreateUser(role: Role) {
-    return roleHierarchy[role] >= roleHierarchy.admin;
+  static canCreateUser(role: Role): boolean {
+    return ROLE_HIERARCHY[role] >= ROLE_HIERARCHY.admin;
   }
 
-  static canDeleteUser(role: Role, targetRole: Role) {
+  static canDeleteUser(role: Role, targetRole: Role): boolean {
     return canManageRole(role, targetRole);
   }
 
-  static canChangePassword(userId: string, targetUserId: string) {
+  static canChangePassword(userId: string, targetUserId: string): boolean {
     return userId === targetUserId;
   }
 }
