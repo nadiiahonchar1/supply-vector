@@ -1,4 +1,4 @@
-import type { CurrentUser } from "../../features/auth/types";
+import type { CurrentUser } from "@/shared/types";
 
 export function getUserFullName(user: CurrentUser) {
   return `${user.first_name} ${user.last_name}`;
