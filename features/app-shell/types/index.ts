@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 
-import type { Permission } from "@/features/auth";
+import type { Permission } from "@/shared/types";
 
 export type NavigationItem = {
   title: string;
