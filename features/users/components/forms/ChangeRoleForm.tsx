@@ -11,7 +11,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui";
-import { ROLES, canManageRole } from "@/lib/auth";
+import { ROLES } from "@/shared/constants";
+import type { Role } from "@/shared/types";
+import { RolePolicy } from "@/lib/auth";
 import { useAuth } from "@/features/auth";
 import { useChangeRole, changeRoleSchema, USERS_TEXT } from "@/features/users";
 
@@ -40,8 +42,8 @@ export function ChangeRoleForm({ user, onSuccess }: Props) {
     return null;
   }
 
-  const roleOptions = Object.values(ROLES)
-    .filter((role) => canManageRole(currentUser.role, role))
+  const roleOptions = (Object.values(ROLES) as Role[])
+    .filter((role) => RolePolicy.canAssignRole(currentUser, role))
     .map((role) => ({
       value: role,
       label: USERS_TEXT.role[role],
