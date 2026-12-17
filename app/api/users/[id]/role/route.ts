@@ -1,37 +1,20 @@
 import { NextResponse } from "next/server";
 
-import { changeRoleSchema } from "@/features/users";
-// import { requireUser } from "@/lib/auth";
-import { UsersService } from "@/lib/users";
-// import { AuditService } from "@/lib/audit";
+import { usersService } from "@/lib/users";
 import { handleApiError } from "@/lib/errors";
-import { validate } from "@/lib/validation";
+
+import type { ChangeUserRolesInput } from "@/shared/types";
 
 type Params = {
-  params: Promise<{
-    id: string;
-  }>;
+  params: Promise<{ id: string }>;
 };
 
-export async function PATCH(req: Request, { params }: Params) {
+export async function PATCH(request: Request, { params }: Params) {
   try {
     const { id } = await params;
+    const input = (await request.json()) as ChangeUserRolesInput;
 
-    const body = validate(changeRoleSchema, await req.json());
-
-    // const currentUser = await requireUser();
-
-    const user = await UsersService.changeRole(id, body);
-
-    // await AuditService.log({
-    //   userId: currentUser.id,
-    //   action: "user:change-role",
-    //   entity: "users",
-    //   entityId: user.id,
-    //   meta: {
-    //     newRole: user.role,
-    //   },
-    // });
+    const user = await usersService.changeRoles(id, input);
 
     return NextResponse.json(user);
   } catch (error) {
