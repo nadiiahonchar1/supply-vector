@@ -9,30 +9,23 @@ const roleSchema = z.enum([
   ROLES.OPERATOR,
 ]);
 
+const uniqueRolesSchema = z
+  .array(roleSchema)
+  .min(1)
+  .refine(
+    (roles) => new Set(roles).size === roles.length,
+    "Roles must be unique",
+  );
+
 export const createUserSchema = z.object({
   email: z.string().trim().email().max(255),
-
   first_name: z.string().trim().min(2).max(50),
-
   last_name: z.string().trim().min(2).max(50),
-
-  roles: z
-    .array(roleSchema)
-    .min(1)
-    .refine(
-      (roles) => new Set(roles).size === roles.length,
-      "Roles must be unique",
-    ),
+  roles: uniqueRolesSchema,
 });
 
 export const changeUserRolesSchema = z.object({
-  roles: z
-    .array(roleSchema)
-    .min(1)
-    .refine(
-      (roles) => new Set(roles).size === roles.length,
-      "Roles must be unique",
-    ),
+  roles: uniqueRolesSchema,
 });
 
 export const updateUserStatusSchema = z.object({
