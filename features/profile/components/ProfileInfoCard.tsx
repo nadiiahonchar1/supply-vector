@@ -40,7 +40,7 @@ export function ProfileInfoCard({ profile }: ProfileInfoCardProps) {
             {PROFILE_TEXT.table.role}
           </p>
 
-          <p className="font-medium capitalize">{profile.role}</p>
+          <p className="font-medium capitalize">{profile.roles.join(", ")}</p>
         </div>
 
         <div>

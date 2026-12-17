@@ -39,24 +39,24 @@ export class ProfileService {
     const currentUser = await this.getProfile();
 
     const users = (await sql`
-      UPDATE users
-      SET
-        first_name = ${data.first_name},
-        last_name = ${data.last_name}
-      WHERE id = ${currentUser.id}
-      RETURNING
-        id,
-        email,
-        first_name,
-        last_name,
-        is_active
-    `) as Omit<CurrentUser, "role">[];
+  UPDATE users
+  SET
+    first_name = ${data.first_name},
+    last_name = ${data.last_name}
+  WHERE id = ${currentUser.id}
+  RETURNING
+    id,
+    email,
+    first_name,
+    last_name,
+    is_active
+`) as Omit<CurrentUser, "roles" | "permissions">[];
 
-    return {
-      ...users[0],
-      role: currentUser.role,
-    };
-  }
+return {
+  ...users[0],
+  roles: currentUser.roles,
+  permissions: currentUser.permissions,
+};
 
   static async changePassword(data: ChangePasswordDto): Promise<void> {
     const currentUser = await this.getProfile();

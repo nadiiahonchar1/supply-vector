@@ -25,7 +25,7 @@ export function ProfileHeader({ profile }: ProfileHeaderProps) {
 
         <p className="text-muted-foreground">{profile.email}</p>
 
-        <Badge variant="secondary">{profile.role}</Badge>
+        <Badge variant="secondary">{profile.roles.join(", ")}</Badge>
       </div>
     </div>
   );
