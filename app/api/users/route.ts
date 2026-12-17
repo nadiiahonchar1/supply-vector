@@ -1,46 +1,30 @@
-import { NextResponse, NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 
-import { createUserSchema } from "@/features/users";
-// import { requireUser } from "@/lib/auth";
-import { UsersService } from "@/lib/users";
-// import { AuditService } from "@/lib/audit";
+import { usersService } from "@/lib/users";
 import { handleApiError } from "@/lib/errors";
-import { validate } from "@/lib/validation";
+
+import type { CreateUserInput } from "@/shared/types";
 
 export async function GET(request: NextRequest) {
-  const page = Number(request.nextUrl.searchParams.get("page") ?? 1);
-
-  const limit = Number(request.nextUrl.searchParams.get("limit") ?? 20);
   try {
-    const users = await UsersService.getUsers({
-      page,
-      limit,
+    const searchParams = request.nextUrl.searchParams;
+
+    const result = await usersService.getUsers({
+      page: Number(searchParams.get("page") ?? 1),
+      limit: Number(searchParams.get("limit") ?? 20),
     });
 
-    return NextResponse.json(users);
+    return NextResponse.json(result);
   } catch (error) {
     return handleApiError(error);
   }
 }
 
-export async function POST(req: Request) {
+export async function POST(request: Request) {
   try {
-    const input = validate(createUserSchema, await req.json());
+    const input = (await request.json()) as CreateUserInput;
 
-    // const currentUser = await requireUser();
-
-    const result = await UsersService.createUser(input);
-
-    // await AuditService.log({
-    //   userId: currentUser.id,
-    //   action: "user:create",
-    //   entity: "users",
-    //   entityId: result.user.id,
-    //   meta: {
-    //     createdUserEmail: result.user.email,
-    //     role: result.user.role,
-    //   },
-    // });
+    const result = await usersService.createUser(input);
 
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
