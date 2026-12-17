@@ -2,26 +2,10 @@ import { sql } from "@/db";
 
 import { USERS_TEXT } from "@/features/users";
 import { getCurrentUser, hashPassword } from "@/lib/auth/server";
-import {
-  canManageRole,
-  hasMinRole,
-  getVisibleRoles,
-  ROLES,
-  RolePolicy,
-} from "@/lib/auth";
+import { hasMinRole, RolePolicy, UserPolicy } from "@/lib/auth";
+import { ROLES } from "@/shared/constants";
 import { generateTemporaryPassword } from "@/lib/utils";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
-
-import type {
-  User,
-  CreateUserInput,
-  ChangeRoleInput,
-  UpdateUserStatusInput,
-  CreateUserResponse,
-  UsersQuery,
-  PaginatedUsersResponse,
-} from "@/features/users";
-
 
 type RoleRow = {
   id: string;
@@ -95,7 +79,17 @@ export class UsersService {
   }: UsersQuery): Promise<PaginatedUsersResponse> {
     const currentUser = await this.requireCurrentUser();
 
-    const visibleRoles = getVisibleRoles(currentUser.role);
+    const canViewUsers = currentUser.roles.some((role) =>
+      UserPolicy.canViewUsers(role),
+    );
+
+    if (!canViewUsers) {
+      throw new ForbiddenError();
+    }
+
+    const visibleRoles = Object.values(ROLES).filter((role) =>
+      RolePolicy.canAssignRole(currentUser, role),
+    );
 
     const offset = (page - 1) * limit;
 
@@ -153,7 +147,11 @@ export class UsersService {
   static async createUser(data: CreateUserInput): Promise<CreateUserResponse> {
     const currentUser = await this.requireCurrentUser();
 
-    if (!canManageRole(currentUser.role, data.role)) {
+    const canCreateUsers = currentUser.roles.some((role) =>
+      UserPolicy.canCreateUser(role),
+    );
+
+    if (!canCreateUsers || !RolePolicy.canAssignRole(currentUser, data.role)) {
       throw new ForbiddenError(USERS_TEXT.error.forbidded_permission_create);
     }
 
@@ -275,13 +273,13 @@ export class UsersService {
   ): Promise<User> {
     const currentUser = await this.requireCurrentUser();
 
-    if (!hasMinRole(currentUser.role, ROLES.MANAGER)) {
+    if (!hasMinRole(currentUser, ROLES.MANAGER)) {
       throw new ForbiddenError();
     }
 
     const targetUser = await this.getUserWithRole(id);
 
-    if (!canManageRole(currentUser.role, targetUser.role)) {
+    if (!RolePolicy.canAssignRole(currentUser, targetUser.role)) {
       throw new ForbiddenError(USERS_TEXT.error.forbidden_permission_change);
     }
 
