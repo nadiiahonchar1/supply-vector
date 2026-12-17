@@ -4,7 +4,7 @@ import { TRIP_STOP_TEXT } from "@/features/trips";
 import { PERMISSIONS, hasPermission } from "@/lib/auth";
 import { NotFoundError, ValidationError, ForbiddenError } from "@/lib/errors";
 
-import type { CurrentUser } from "@/features/auth";
+import type { CurrentUser } from "@/shared/types";
 import type {
   CreateTripStopInput,
   TripStop,

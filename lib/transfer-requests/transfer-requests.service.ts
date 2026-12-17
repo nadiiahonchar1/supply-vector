@@ -4,7 +4,7 @@ import { TRANSFER_REQUEST_TEXT } from "@/features/transfer-requests";
 import { hasPermission, PERMISSIONS } from "@/lib/auth";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 
-import type { CurrentUser } from "@/features/auth";
+import type { CurrentUser } from "@/shared/types";
 import type {
   CreateTransferRequestInput,
   TransferRequest,

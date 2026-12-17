@@ -4,7 +4,7 @@ import { hasPermission, PERMISSIONS } from "@/lib/auth";
 import { ForbiddenError } from "@/lib/errors";
 
 import type { InventoryMovement, InventoryMovementFilters } from "@/features/inventory";
-import type { CurrentUser } from "@/features/auth";
+import type { CurrentUser } from "@/shared/types";
 
 export class InventoryMovementsService {
   static async getMovements(

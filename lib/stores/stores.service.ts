@@ -1,6 +1,6 @@
 import { sql } from "@/db";
 
-import type { CurrentUser } from "@/features/auth";
+import type { CurrentUser } from "@/shared/types";
 import { STORES_TEXT } from "@/features/stores";
 import { hasPermission, PERMISSIONS } from "@/lib/auth";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";

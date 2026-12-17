@@ -4,7 +4,7 @@ import { SHIPMENT_TEXT } from "@/features/shipments";
 import { hasPermission, PERMISSIONS } from "@/lib/auth";
 import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
 
-import type { CurrentUser } from "@/features/auth";
+import type { CurrentUser } from "@/shared/types";
 import type {
   Shipment,
   ShipmentItem,

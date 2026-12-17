@@ -12,7 +12,7 @@ import {
   NotFoundError,
 } from "@/lib/errors";
 
-import type { CurrentUser } from "@/features/auth";
+import type { CurrentUser } from "@/shared/types";
 
 export type UpdateProfileDto = {
   first_name: string;
