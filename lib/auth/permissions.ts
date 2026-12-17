@@ -21,11 +21,30 @@ export function hasPermission(
   return user.permissions.includes(permission);
 }
 
-export async function requireUser(): Promise<CurrentUser> {
+export async function requireUser(options?: {
+  allowPasswordChange?: boolean;
+}): Promise<CurrentUser> {
   const user = await getCurrentUser();
 
   if (!user) {
     throw new UnauthorizedError();
+  }
+
+  if (!options?.allowPasswordChange) {
+    const { passwordRepository } =
+      await import("@/lib/auth/password.repository");
+
+    const pendingReset = await passwordRepository.getPendingPasswordReset(
+      user.id,
+    );
+
+    if (pendingReset) {
+      throw new ForbiddenError(
+        pendingReset.is_expired
+          ? "Temporary password has expired. Contact an administrator."
+          : "You must change your password before continuing.",
+      );
+    }
   }
 
   return user;
