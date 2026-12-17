@@ -1,0 +1,106 @@
+import { sql } from "@/db";
+
+export type PasswordResetRecord = {
+  id: string;
+  is_expired: boolean;
+};
+
+type PasswordHashRow = {
+  password_hash: string;
+};
+
+type PasswordHistoryRow = {
+  password_hash: string;
+};
+
+type UpdatedPasswordRow = {
+  user_id: string;
+};
+
+export const passwordRepository = {
+  async getCurrentPasswordHash(userId: string): Promise<string | null> {
+    const rows = (await sql`
+      SELECT password_hash
+      FROM users
+      WHERE id = ${userId}::UUID
+        AND is_active = TRUE
+        AND deleted_at IS NULL
+      LIMIT 1
+    `) as PasswordHashRow[];
+
+    return rows[0]?.password_hash ?? null;
+  },
+
+  async getPasswordHistory(userId: string): Promise<string[]> {
+    const rows = (await sql`
+      SELECT password_hash
+      FROM password_history
+      WHERE user_id = ${userId}::UUID
+      ORDER BY created_at DESC
+    `) as PasswordHistoryRow[];
+
+    return rows.map((row) => row.password_hash);
+  },
+
+  async getPendingPasswordReset(
+    userId: string,
+  ): Promise<PasswordResetRecord | null> {
+    const rows = (await sql`
+      SELECT
+        id,
+        expires_at <= NOW() AS is_expired
+      FROM password_resets
+      WHERE user_id = ${userId}::UUID
+        AND used_at IS NULL
+      LIMIT 1
+    `) as PasswordResetRecord[];
+
+    return rows[0] ?? null;
+  },
+
+  async updatePassword(input: {
+    userId: string;
+    passwordHash: string;
+    passwordResetId: string | null;
+  }): Promise<boolean> {
+    const rows = (await sql`
+      WITH consumed_reset AS (
+        UPDATE password_resets
+        SET used_at = NOW()
+        WHERE id = ${input.passwordResetId}::UUID
+          AND used_at IS NULL
+          AND expires_at > NOW()
+        RETURNING user_id
+      ),
+      updated_user AS (
+        UPDATE users
+        SET
+          password_hash = ${input.passwordHash},
+          updated_at = NOW()
+        WHERE id = ${input.userId}::UUID
+          AND is_active = TRUE
+          AND deleted_at IS NULL
+          AND (
+            ${input.passwordResetId}::UUID IS NULL
+            OR EXISTS (
+              SELECT 1
+              FROM consumed_reset
+              WHERE user_id = ${input.userId}::UUID
+            )
+          )
+        RETURNING id
+      )
+      INSERT INTO password_history (
+        user_id,
+        password_hash
+      )
+      SELECT
+        id,
+        ${input.passwordHash}
+      FROM updated_user
+      RETURNING user_id
+    `) as UpdatedPasswordRow[];
+
+    return rows.length > 0;
+  },
+};
