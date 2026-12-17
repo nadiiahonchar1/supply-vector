@@ -8,19 +8,20 @@ import {
   UnauthorizedError,
 } from "@/lib/errors";
 import { validate } from "@/lib/validation";
-
-import type { ChangePasswordInput } from "@/shared/types";
 import { changePasswordSchema } from "@/shared/validation";
 
 import { passwordRepository } from "./password.repository";
 
 export const passwordService = {
-  async changePassword(rawInput: ChangePasswordInput): Promise<void> {
-    const currentUser = await requireUser();
+  async changePassword(rawInput: unknown): Promise<void> {
+    const currentUser = await requireUser({
+      allowPasswordChange: true,
+    });
     const input = validate(changePasswordSchema, rawInput);
 
-    const currentPasswordHash =
-      await passwordRepository.getCurrentPasswordHash(currentUser.id);
+    const currentPasswordHash = await passwordRepository.getCurrentPasswordHash(
+      currentUser.id,
+    );
 
     if (!currentPasswordHash) {
       throw new NotFoundError("User not found");
@@ -35,8 +36,9 @@ export const passwordService = {
       throw new UnauthorizedError("Current password is incorrect");
     }
 
-    const pendingReset =
-      await passwordRepository.getPendingPasswordReset(currentUser.id);
+    const pendingReset = await passwordRepository.getPendingPasswordReset(
+      currentUser.id,
+    );
 
     if (pendingReset?.is_expired) {
       throw new ConflictError(
@@ -44,8 +46,9 @@ export const passwordService = {
       );
     }
 
-    const passwordHistory =
-      await passwordRepository.getPasswordHistory(currentUser.id);
+    const passwordHistory = await passwordRepository.getPasswordHistory(
+      currentUser.id,
+    );
 
     for (const passwordHash of passwordHistory) {
       if (await verifyPassword(input.newPassword, passwordHash)) {

@@ -13,12 +13,7 @@ export async function POST(request: Request) {
       throw new ValidationError("Invalid JSON body");
     }
 
-    await passwordService.changePassword(
-      body as {
-        currentPassword: string;
-        newPassword: string;
-      },
-    );
+    await passwordService.changePassword(body);
 
     return NextResponse.json({
       success: true,
