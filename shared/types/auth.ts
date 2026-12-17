@@ -31,3 +31,8 @@ export type LoginResponse = {
   email: string;
   mustChangePassword: boolean;
 };
+
+export type ChangePasswordInput = {
+  currentPassword: string;
+  newPassword: string;
+};
