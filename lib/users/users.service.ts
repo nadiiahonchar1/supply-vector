@@ -177,7 +177,7 @@ export const usersService = {
     const roleMap = await usersRepository.getRoleIds(input.roles);
     const roleIds = getRoleIds(input.roles, roleMap);
 
-    await usersRepository.updateUserRoles(id, roleIds);
+    await usersRepository.updateUserRoles(id, roleIds, currentUser.id);
 
     const updatedUser = await usersRepository.getUserById(id);
 

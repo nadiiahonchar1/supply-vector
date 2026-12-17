@@ -201,16 +201,18 @@ export const usersRepository = {
       `,
       sql`
         INSERT INTO user_roles (
-          user_id,
-          role_id
+            user_id,
+            role_id,
+            assigned_by
         )
         SELECT
-          ${input.id}::UUID,
-          role_id.value::UUID
+            ${input.id}::UUID,
+            role_id.value::UUID,
+            ${input.creatorId}::UUID
         FROM jsonb_array_elements_text(
-          ${JSON.stringify(input.roleIds)}::JSONB
+            ${JSON.stringify(input.roleIds)}::JSONB
         ) AS role_id(value)
-      `,
+        `,
       sql`
         INSERT INTO password_history (
           user_id,
@@ -236,24 +238,30 @@ export const usersRepository = {
     ]);
   },
 
-  async updateUserRoles(userId: string, roleIds: string[]): Promise<void> {
+  async updateUserRoles(
+    userId: string,
+    roleIds: string[],
+    assignedBy: string,
+  ): Promise<void> {
     await sql.transaction([
       sql`
-        DELETE FROM user_roles
-        WHERE user_id = ${userId}::UUID
-      `,
+      DELETE FROM user_roles
+      WHERE user_id = ${userId}::UUID
+    `,
       sql`
-        INSERT INTO user_roles (
-          user_id,
-          role_id
-        )
-        SELECT
-          ${userId}::UUID,
-          role_id.value::UUID
-        FROM jsonb_array_elements_text(
-          ${JSON.stringify(roleIds)}::JSONB
-        ) AS role_id(value)
-      `,
+      INSERT INTO user_roles (
+        user_id,
+        role_id,
+        assigned_by
+      )
+      SELECT
+        ${userId}::UUID,
+        role_id.value::UUID,
+        ${assignedBy}::UUID
+      FROM jsonb_array_elements_text(
+        ${JSON.stringify(roleIds)}::JSONB
+      ) AS role_id(value)
+    `,
     ]);
   },
 
