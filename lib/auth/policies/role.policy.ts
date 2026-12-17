@@ -5,19 +5,29 @@ export function canManageRole(actorRole: Role, targetRole: Role): boolean {
   return ROLE_HIERARCHY[actorRole] > ROLE_HIERARCHY[targetRole];
 }
 
-export class RolePolicy {
-  static canAssignRole(current: AuthUser, targetRole: Role): boolean {
-    return current.roles.some((role) => canManageRole(role, targetRole));
+function canManageRoles(actorRoles: Role[], targetRoles: Role[]): boolean {
+  if (targetRoles.length === 0) {
+    return false;
   }
 
-  static canChangeUserRole(
+  return actorRoles.some((actorRole) =>
+    targetRoles.every((targetRole) => canManageRole(actorRole, targetRole)),
+  );
+}
+
+export class RolePolicy {
+  static canAssignRoles(current: AuthUser, targetRoles: Role[]): boolean {
+    return canManageRoles(current.roles, targetRoles);
+  }
+
+  static canChangeUserRoles(
     current: AuthUser,
-    currentUserRole: Role,
-    targetRole: Role,
+    currentRoles: Role[],
+    targetRoles: Role[],
   ): boolean {
-    return current.roles.some(
-      (role) =>
-        canManageRole(role, currentUserRole) && canManageRole(role, targetRole),
+    return (
+      canManageRoles(current.roles, currentRoles) &&
+      canManageRoles(current.roles, targetRoles)
     );
   }
 }
