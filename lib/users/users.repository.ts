@@ -1,5 +1,7 @@
 import { sql } from "@/db";
 
+import { TEMPORARY_PASSWORD_LIFETIME_DAYS } from "@/shared/constants";
+
 import type { Role, User } from "@/shared/types";
 
 type Pagination = {
@@ -232,7 +234,7 @@ export const usersRepository = {
         VALUES (
           ${input.id}::UUID,
           ${input.passwordResetToken},
-          NOW() + INTERVAL '365 days'
+          NOW() + (${TEMPORARY_PASSWORD_LIFETIME_DAYS} * INTERVAL '1 day')
         )
       `,
     ]);
