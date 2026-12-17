@@ -52,11 +52,12 @@ export class ProfileService {
     is_active
 `) as Omit<CurrentUser, "roles" | "permissions">[];
 
-return {
-  ...users[0],
-  roles: currentUser.roles,
-  permissions: currentUser.permissions,
-};
+    return {
+      ...users[0],
+      roles: currentUser.roles,
+      permissions: currentUser.permissions,
+    };
+  }
 
   static async changePassword(data: ChangePasswordDto): Promise<void> {
     const currentUser = await this.getProfile();
