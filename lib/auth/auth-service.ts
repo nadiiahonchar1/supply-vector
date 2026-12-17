@@ -1,12 +1,12 @@
-import { sql } from "@/db";
 import { UnauthorizedError } from "@/lib/errors";
-import {
-  verifyPassword,
-  createSession,
-  deleteCurrentSession,
-} from "@/lib/auth/server";
 
 import type { LoginInput } from "@/shared/types";
+
+import { verifyPassword } from "./password";
+import { passwordRepository } from "./password.repository";
+import { createSession, deleteCurrentSession } from "./session";
+
+import { sql } from "@/db";
 
 type LoginUserRow = {
   id: string;
@@ -15,21 +15,6 @@ type LoginUserRow = {
   is_active: boolean;
   deleted_at: string | null;
 };
-
-export async function hasPendingPasswordReset(
-  userId: string,
-): Promise<boolean> {
-  const rows = (await sql`
-    SELECT id
-    FROM password_resets
-    WHERE user_id = ${userId}
-      AND used_at IS NULL
-      AND expires_at > NOW()
-    LIMIT 1
-  `) as { id: string }[];
-
-  return rows.length > 0;
-}
 
 export async function loginUser(input: LoginInput) {
   const email = input.email.trim().toLowerCase();
@@ -61,6 +46,16 @@ export async function loginUser(input: LoginInput) {
     throw new UnauthorizedError("Invalid email or password");
   }
 
+  const pendingReset = await passwordRepository.getPendingPasswordReset(
+    user.id,
+  );
+
+  if (pendingReset?.is_expired) {
+    throw new UnauthorizedError(
+      "Temporary password has expired. Contact an administrator.",
+    );
+  }
+
   await sql`
     UPDATE users
     SET last_login_at = NOW()
@@ -69,12 +64,10 @@ export async function loginUser(input: LoginInput) {
 
   await createSession(user.id);
 
-  const mustChangePassword = await hasPendingPasswordReset(user.id);
-
   return {
     userId: user.id,
     email: user.email,
-    mustChangePassword,
+    mustChangePassword: Boolean(pendingReset),
   };
 }
 
