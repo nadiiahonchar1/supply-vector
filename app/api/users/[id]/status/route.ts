@@ -1,34 +1,20 @@
 import { NextResponse } from "next/server";
 
-import { updateUserStatusSchema } from "@/features/users";
-// import { requireUser } from "@/lib/auth";
-import { UsersService } from "@/lib/users";
-// import { AuditService } from "@/lib/audit";
+import { usersService } from "@/lib/users";
 import { handleApiError } from "@/lib/errors";
-import { validate } from "@/lib/validation";
+
+import type { UpdateUserStatusInput } from "@/shared/types";
 
 type Params = {
-  params: Promise<{
-    id: string;
-  }>;
+  params: Promise<{ id: string }>;
 };
 
-export async function PATCH(req: Request, { params }: Params) {
+export async function PATCH(request: Request, { params }: Params) {
   try {
     const { id } = await params;
+    const input = (await request.json()) as UpdateUserStatusInput;
 
-    const body = validate(updateUserStatusSchema, await req.json());
-
-    // const currentUser = await requireUser();
-
-    const user = await UsersService.updateUserStatus(id, body);
-
-    // await AuditService.log({
-    //   userId: currentUser.id,
-    //   action: user.is_active ? "user:activate" : "user:deactivate",
-    //   entity: "users",
-    //   entityId: user.id,
-    // });
+    const user = await usersService.updateUserStatus(id, input);
 
     return NextResponse.json(user);
   } catch (error) {
