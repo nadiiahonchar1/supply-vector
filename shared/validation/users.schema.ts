@@ -37,3 +37,10 @@ export type ChangeUserRolesSchemaInput = z.infer<typeof changeUserRolesSchema>;
 export type UpdateUserStatusSchemaInput = z.infer<
   typeof updateUserStatusSchema
 >;
+
+export const usersQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+export type UsersQueryInput = z.infer<typeof usersQuerySchema>;

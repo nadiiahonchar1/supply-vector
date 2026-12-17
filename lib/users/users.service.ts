@@ -1,296 +1,246 @@
-import { sql } from "@/db";
+import { randomUUID } from "crypto";
+import { z } from "zod";
 
-import { USERS_TEXT } from "@/features/users";
-import { getCurrentUser, hashPassword } from "@/lib/auth/server";
-import { hasMinRole, RolePolicy, UserPolicy } from "@/lib/auth";
-import { ROLES } from "@/shared/constants";
+import { AuditService } from "@/lib/audit/audit.service";
+import { RolePolicy, UserPolicy } from "@/lib/auth";
+import { hashPassword } from "@/lib/auth/password";
+import { requireUser } from "@/lib/auth/permissions";
+import {
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  ValidationError,
+} from "@/lib/errors";
 import { generateTemporaryPassword } from "@/lib/utils";
-import { ForbiddenError, NotFoundError, ValidationError } from "@/lib/errors";
+import { validate } from "@/lib/validation";
 
-type RoleRow = {
-  id: string;
-};
+import { ROLE_HIERARCHY } from "@/shared/constants";
+import type {
+  ChangeUserRolesInput,
+  CreateUserInput,
+  PaginatedUsersResponse,
+  Role,
+  UpdateUserStatusInput,
+  UsersQuery, 
+} from "@/shared/types";
+import {
+  changeUserRolesSchema,
+  createUserSchema,
+  updateUserStatusSchema, usersQuerySchema
+} from "@/shared/validation";
 
-type UserWithRole = {
-  id: string;
-  email: string;
-  first_name: string;
-  last_name: string;
-  is_active: boolean;
-  role: User["role"];
-};
+import { usersRepository } from "./users.repository";
 
-export class UsersService {
-  private static async requireCurrentUser() {
-    const currentUser = await getCurrentUser();
+const uuidSchema = z.string().uuid();
 
-    if (!currentUser) {
+function validateId(value: string, fieldName: string): string {
+  try {
+    return validate(uuidSchema, value);
+  } catch {
+    throw new ValidationError(`Invalid ${fieldName}`);
+  }
+}
+
+function getHighestRoleLevel(roles: Role[]): number {
+  if (roles.length === 0) {
+    throw new ForbiddenError();
+  }
+
+  return Math.max(...roles.map((role) => ROLE_HIERARCHY[role]));
+}
+
+function getRoleIds(roles: Role[], roleMap: Map<Role, string>): string[] {
+  const roleIds = roles.map((role) => roleMap.get(role));
+
+  if (roleIds.some((roleId) => !roleId)) {
+    throw new ValidationError("One or more roles do not exist");
+  }
+
+  return roleIds.filter((roleId): roleId is string => Boolean(roleId));
+}
+
+export const usersService = {
+  async getUsers(rawQuery?: UsersQuery): Promise<PaginatedUsersResponse> {
+    const currentUser = await requireUser();
+
+    if (!UserPolicy.canViewUsers(currentUser)) {
       throw new ForbiddenError();
     }
 
-    return currentUser;
-  }
+    const { page, limit } = validate(usersQuerySchema, rawQuery ?? {});
 
-  private static async getRoleId(role: string): Promise<string> {
-    const roles = (await sql`
-      SELECT id
-      FROM roles
-      WHERE code = ${role}
-      LIMIT 1
-    `) as RoleRow[];
-
-    if (!roles.length) {
-      throw new ValidationError(USERS_TEXT.error.empty_role);
-    }
-
-    return roles[0].id;
-  }
-
-  private static async getUserWithRole(id: string): Promise<UserWithRole> {
-    const users = (await sql`
-    SELECT
-      u.id,
-      u.email,
-      u.first_name,
-      u.last_name,
-      u.is_active,
-      r.code AS role
-    FROM users u
-    JOIN user_roles ur
-      ON ur.user_id = u.id
-    JOIN roles r
-      ON r.id = ur.role_id
-    WHERE
-      u.id = ${id}
-      AND u.deleted_at IS NULL
-    LIMIT 1
-  `) as UserWithRole[];
-
-    if (!users.length) {
-      throw new NotFoundError(USERS_TEXT.error.empty_user);
-    }
-
-    return users[0];
-  }
-
-  static async getUsers({
-    page = 1,
-    limit = 20,
-  }: UsersQuery): Promise<PaginatedUsersResponse> {
-    const currentUser = await this.requireCurrentUser();
-
-    const canViewUsers = currentUser.roles.some((role) =>
-      UserPolicy.canViewUsers(role),
-    );
-
-    if (!canViewUsers) {
-      throw new ForbiddenError();
-    }
-
-    const visibleRoles = Object.values(ROLES).filter((role) =>
-      RolePolicy.canAssignRole(currentUser, role),
-    );
-
+    const actorHierarchyLevel = getHighestRoleLevel(currentUser.roles);
     const offset = (page - 1) * limit;
 
-    const totalRows = (await sql`
-    SELECT COUNT(*)::int AS total
-    FROM users u
-    JOIN user_roles ur
-      ON ur.user_id = u.id
-    JOIN roles r
-      ON r.id = ur.role_id
-    WHERE
-      u.deleted_at IS NULL
-      AND r.code = ANY(${visibleRoles})
-  `) as { total: number }[];
-
-    const users = (await sql`
-    SELECT
-      u.id,
-      u.email,
-      u.first_name,
-      u.last_name,
-      u.is_active,
-      r.code AS role
-    FROM users u
-    JOIN user_roles ur
-      ON ur.user_id = u.id
-    JOIN roles r
-      ON r.id = ur.role_id
-    WHERE
-      u.deleted_at IS NULL
-      AND r.code = ANY(${visibleRoles})
-    ORDER BY
-      CASE r.code
-        WHEN 'superadmin' THEN 1
-        WHEN 'admin' THEN 2
-        WHEN 'manager' THEN 3
-        WHEN 'operator' THEN 4
-      END,
-      u.last_name,
-      u.first_name
-    LIMIT ${limit}
-    OFFSET ${offset}
-  `) as User[];
-
-    const total = totalRows[0].total;
+    const result = await usersRepository.getUsers(actorHierarchyLevel, {
+      limit,
+      offset,
+    });
 
     return {
-      users,
-      total,
+      users: result.users,
+      total: result.total,
       page,
-      totalPages: Math.ceil(total / limit),
+      totalPages: Math.ceil(result.total / limit),
     };
-  }
+  },
 
-  static async createUser(data: CreateUserInput): Promise<CreateUserResponse> {
-    const currentUser = await this.requireCurrentUser();
+  async createUser(rawInput: CreateUserInput) {
+    const currentUser = await requireUser();
+    const input = validate(createUserSchema, rawInput);
 
-    const canCreateUsers = currentUser.roles.some((role) =>
-      UserPolicy.canCreateUser(role),
-    );
-
-    if (!canCreateUsers || !RolePolicy.canAssignRole(currentUser, data.role)) {
-      throw new ForbiddenError(USERS_TEXT.error.forbidded_permission_create);
+    if (!UserPolicy.canCreateUser(currentUser)) {
+      throw new ForbiddenError();
     }
 
-    const existing = (await sql`
-    SELECT id
-    FROM users
-    WHERE email = ${data.email}
-    LIMIT 1
-  `) as { id: string }[];
-
-    if (existing.length) {
-      throw new ValidationError(USERS_TEXT.error.email);
+    if (!RolePolicy.canAssignRoles(currentUser, input.roles)) {
+      throw new ForbiddenError();
     }
 
-    const roleId = await this.getRoleId(data.role);
+    const email = input.email.toLowerCase();
+
+    if (await usersRepository.emailExists(email)) {
+      throw new ConflictError("A user with this email already exists");
+    }
+
+    const roleMap = await usersRepository.getRoleIds(input.roles);
+    const roleIds = getRoleIds(input.roles, roleMap);
 
     const temporaryPassword = generateTemporaryPassword();
     const passwordHash = await hashPassword(temporaryPassword);
 
-    const userId = crypto.randomUUID();
+    const userId = randomUUID();
+    const passwordResetToken = randomUUID();
 
-    const [insertedUsers] = (await sql.transaction([
-      sql`
-      INSERT INTO users (
-        id,
-        email,
-        first_name,
-        last_name,
-        password_hash,
-        is_active,
-        created_by
-      )
-      VALUES (
-        ${userId},
-        ${data.email},
-        ${data.first_name},
-        ${data.last_name},
-        ${passwordHash},
-        true,
-        ${currentUser.id}
-      )
-      RETURNING
-        id,
-        email,
-        first_name,
-        last_name,
-        is_active
-    `,
-      sql`
-      INSERT INTO user_roles (
-        user_id,
-        role_id
-      )
-      VALUES (
-        ${userId},
-        ${roleId}
-      )
-    `,
-      sql`
-      INSERT INTO password_history (
-        user_id,
-        password_hash
-      )
-      VALUES (
-        ${userId},
-        ${passwordHash}
-      )
-    `,
-      sql`
-      INSERT INTO password_resets (
-        user_id,
-        token,
-        expires_at
-      )
-      VALUES (
-        ${userId},
-        ${crypto.randomUUID()},
-        NOW() + INTERVAL '365 days'
-      )
-    `,
-    ])) as [Omit<User, "role">[], unknown, unknown, unknown];
+    await usersRepository.createUser({
+      id: userId,
+      email,
+      first_name: input.first_name,
+      last_name: input.last_name,
+      passwordHash,
+      creatorId: currentUser.id,
+      roleIds,
+      passwordResetToken,
+    });
 
-    const user = insertedUsers[0];
+    const user = await usersRepository.getUserById(userId);
+
+    if (!user) {
+      throw new NotFoundError("Created user could not be retrieved");
+    }
+
+    await AuditService.log({
+      userId: currentUser.id,
+      action: "user:create",
+      entityType: "user",
+      entityId: user.id,
+      newValues: {
+        email: user.email,
+        first_name: user.first_name,
+        last_name: user.last_name,
+        roles: user.roles,
+        is_active: user.is_active,
+      },
+    });
 
     return {
-      user: {
-        ...user,
-        role: data.role,
-      },
+      user,
       temporaryPassword,
     };
-  }
+  },
 
-  static async changeRole(id: string, data: ChangeRoleInput): Promise<User> {
-    const currentUser = await this.requireCurrentUser();
+  async changeRoles(userId: string, rawInput: ChangeUserRolesInput) {
+    const currentUser = await requireUser();
+    const id = validateId(userId, "user ID");
+    const input = validate(changeUserRolesSchema, rawInput);
 
-    const targetUser = await this.getUserWithRole(id);
+    const targetUser = await usersRepository.getUserById(id);
+
+    if (!targetUser) {
+      throw new NotFoundError("User not found");
+    }
 
     if (
-      !RolePolicy.canChangeUserRole(currentUser, targetUser.role, data.role)
+      !RolePolicy.canChangeUserRoles(currentUser, targetUser.roles, input.roles)
     ) {
       throw new ForbiddenError();
     }
 
-    const roleId = await this.getRoleId(data.role);
+    const rolesUnchanged =
+      targetUser.roles.length === input.roles.length &&
+      targetUser.roles.every((role) => input.roles.includes(role));
 
-    await sql`
-    UPDATE user_roles
-    SET role_id = ${roleId}
-    WHERE user_id = ${id}
-  `;
+    if (rolesUnchanged) {
+      return targetUser;
+    }
 
-    return this.getUserWithRole(id);
-  }
+    const roleMap = await usersRepository.getRoleIds(input.roles);
+    const roleIds = getRoleIds(input.roles, roleMap);
 
-  static async updateUserStatus(
-    id: string,
-    data: UpdateUserStatusInput,
-  ): Promise<User> {
-    const currentUser = await this.requireCurrentUser();
+    await usersRepository.updateUserRoles(id, roleIds);
 
-    if (!hasMinRole(currentUser, ROLES.MANAGER)) {
+    const updatedUser = await usersRepository.getUserById(id);
+
+    if (!updatedUser) {
+      throw new NotFoundError("Updated user could not be retrieved");
+    }
+
+    await AuditService.log({
+      userId: currentUser.id,
+      action: "user:change-role",
+      entityType: "user",
+      entityId: updatedUser.id,
+      oldValues: {
+        roles: targetUser.roles,
+      },
+      newValues: {
+        roles: updatedUser.roles,
+      },
+    });
+
+    return updatedUser;
+  },
+
+  async updateUserStatus(userId: string, rawInput: UpdateUserStatusInput) {
+    const currentUser = await requireUser();
+    const id = validateId(userId, "user ID");
+    const input = validate(updateUserStatusSchema, rawInput);
+
+    const targetUser = await usersRepository.getUserById(id);
+
+    if (!targetUser) {
+      throw new NotFoundError("User not found");
+    }
+
+    if (!UserPolicy.canManageUser(currentUser, targetUser.roles)) {
       throw new ForbiddenError();
     }
 
-    const targetUser = await this.getUserWithRole(id);
-
-    if (!RolePolicy.canAssignRole(currentUser, targetUser.role)) {
-      throw new ForbiddenError(USERS_TEXT.error.forbidden_permission_change);
+    if (targetUser.is_active === input.is_active) {
+      return targetUser;
     }
 
-    await sql`
-    UPDATE users
-    SET
-      is_active = ${data.is_active},
-      updated_at = NOW()
-    WHERE id = ${id}
-  `;
+    await usersRepository.updateUserStatus(id, input.is_active);
 
-    return this.getUserWithRole(id);
-  }
-}
+    const updatedUser = await usersRepository.getUserById(id);
+
+    if (!updatedUser) {
+      throw new NotFoundError("Updated user could not be retrieved");
+    }
+
+    await AuditService.log({
+      userId: currentUser.id,
+      action: input.is_active ? "user:activate" : "user:deactivate",
+      entityType: "user",
+      entityId: updatedUser.id,
+      oldValues: {
+        is_active: targetUser.is_active,
+      },
+      newValues: {
+        is_active: updatedUser.is_active,
+      },
+    });
+
+    return updatedUser;
+  },
+};
