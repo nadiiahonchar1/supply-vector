@@ -1,31 +1,18 @@
-import { sql } from "@/db";
 import { cookies } from "next/headers";
-import { SESSION_LIFETIME_DAYS, SESSION_COOKIE } from "@/shared/constants";
+import { randomUUID } from "crypto";
 
-export type SessionRecord = {
-  id: string;
-  user_id: string;
-  expires_at: Date | string;
-};
+import { SESSION_COOKIE, SESSION_LIFETIME_DAYS } from "@/shared/constants";
+import { authRepository } from "./auth.repository";
+
+export type { SessionRecord } from "./auth.repository";
 
 export async function createSession(userId: string): Promise<void> {
-  const token = crypto.randomUUID();
+  const token = randomUUID();
 
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + SESSION_LIFETIME_DAYS);
 
-  await sql`
-    INSERT INTO sessions (
-      user_id,
-      token,
-      expires_at
-    )
-    VALUES (
-      ${userId},
-      ${token},
-      ${expiresAt}
-    )
-  `;
+  await authRepository.createSession(userId, token, expiresAt);
 
   const cookieStore = await cookies();
 
@@ -40,42 +27,15 @@ export async function createSession(userId: string): Promise<void> {
 
 export async function getSession(
   token: string | undefined,
-): Promise<SessionRecord | null> {
+): Promise<import("./auth.repository").SessionRecord | null> {
   if (!token) {
     return null;
   }
 
-  const sessions = (await sql`
-    SELECT
-      s.id,
-      s.user_id,
-      s.expires_at
-    FROM sessions s
-    INNER JOIN users u
-      ON u.id = s.user_id
-    WHERE s.token = ${token}
-      AND s.expires_at > NOW()
-      AND u.is_active = true
-      AND u.deleted_at IS NULL
-    LIMIT 1
-  `) as SessionRecord[];
-
-  const session = sessions[0];
-
-  if (!session) {
-    return null;
-  }
-
-  await sql`
-    UPDATE sessions
-    SET last_used_at = NOW()
-    WHERE id = ${session.id}
-  `;
-
-  return session;
+  return authRepository.getSession(token);
 }
 
-export async function getSessionFromCookie(): Promise<SessionRecord | null> {
+export async function getSessionFromCookie() {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
 
@@ -84,10 +44,7 @@ export async function getSessionFromCookie(): Promise<SessionRecord | null> {
 
 export async function deleteSession(token?: string): Promise<void> {
   if (token) {
-    await sql`
-      DELETE FROM sessions
-      WHERE token = ${token}
-    `;
+    await authRepository.deleteSession(token);
   }
 
   const cookieStore = await cookies();
