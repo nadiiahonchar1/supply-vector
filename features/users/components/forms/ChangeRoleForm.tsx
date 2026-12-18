@@ -43,7 +43,7 @@ export function ChangeRoleForm({ user, onSuccess }: Props) {
   }
 
   const roleOptions = (Object.values(ROLES) as Role[])
-    .filter((role) => RolePolicy.canAssignRole(currentUser, role))
+    .filter((role) => RolePolicy.canAssignRoles(currentUser, [role]))
     .map((role) => ({
       value: role,
       label: USERS_TEXT.role[role],
