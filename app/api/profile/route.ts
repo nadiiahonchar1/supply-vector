@@ -1,13 +1,11 @@
 import { NextResponse } from "next/server";
 
-import { updateProfileSchema } from "@/features/profile";
-import { ProfileService } from "@/lib/profile";
-import { validate } from "@/lib/validation";
-import { handleApiError } from "@/lib/errors";
+import { handleApiError, ValidationError } from "@/lib/errors";
+import { profileService } from "@/lib/profile";
 
 export async function GET() {
   try {
-    const profile = await ProfileService.getProfile();
+    const profile = await profileService.getProfile();
 
     return NextResponse.json(profile);
   } catch (error) {
@@ -15,11 +13,17 @@ export async function GET() {
   }
 }
 
-export async function PATCH(req: Request) {
+export async function PATCH(request: Request) {
   try {
-    const body = validate(updateProfileSchema, await req.json());
+    let body: unknown;
 
-    const profile = await ProfileService.updateProfile(body);
+    try {
+      body = await request.json();
+    } catch {
+      throw new ValidationError("Invalid JSON body");
+    }
+
+    const profile = await profileService.updateProfile(body);
 
     return NextResponse.json(profile);
   } catch (error) {
