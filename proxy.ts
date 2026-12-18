@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { authRepository } from "@/lib/auth/auth.repository";
-import { hasPendingPasswordReset } from "@/lib/auth/auth-service";
+import { passwordRepository } from "@/lib/auth/password.repository";
 
 const PUBLIC_PATHS = ["/login", "/api/auth", "/_next", "/favicon.ico"];
 
@@ -34,7 +34,11 @@ export async function proxy(req: NextRequest) {
     pathname === "/change-password" || pathname.startsWith("/change-password/");
 
   if (!isApiRoute && !isChangePasswordPage) {
-    const mustChangePassword = await hasPendingPasswordReset(session.user_id);
+    const pendingReset = await passwordRepository.getPendingPasswordReset(
+      session.user_id,
+    );
+
+    const mustChangePassword = pendingReset !== null;
 
     if (mustChangePassword) {
       return NextResponse.redirect(new URL("/change-password", req.url));
