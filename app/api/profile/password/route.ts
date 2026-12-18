@@ -1,18 +1,21 @@
 import { NextResponse } from "next/server";
-import { changePasswordSchema } from "@/features/profile";
-import { ProfileService } from "@/lib/profile";
-import { validate } from "@/lib/validation";
-import { handleApiError } from "@/lib/errors";
 
-export async function POST(req: Request) {
+import { passwordService } from "@/lib/auth/password.service";
+import { handleApiError, ValidationError } from "@/lib/errors";
+
+export async function POST(request: Request) {
   try {
-    const body = validate(changePasswordSchema, await req.json());
+    let body: unknown;
 
-    await ProfileService.changePassword(body);
+    try {
+      body = await request.json();
+    } catch {
+      throw new ValidationError("Invalid JSON body");
+    }
 
-    return NextResponse.json({
-      success: true,
-    });
+    await passwordService.changePassword(body);
+
+    return NextResponse.json({ success: true });
   } catch (error) {
     return handleApiError(error);
   }
