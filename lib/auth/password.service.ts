@@ -1,3 +1,5 @@
+import { randomUUID } from "crypto";
+import { z } from "zod";
 
 import { AuditService } from "@/lib/audit/audit.service";
 import { requireUser } from "@/lib/auth/permissions";
@@ -6,11 +8,16 @@ import {
   ConflictError,
   NotFoundError,
   UnauthorizedError,
+  ValidationError,
+  ForbiddenError,
 } from "@/lib/errors";
 import { validate } from "@/lib/validation";
 import { changePasswordSchema } from "@/shared/validation";
-
+import { UserPolicy } from "@/lib/auth";
 import { passwordRepository } from "./password.repository";
+import { usersRepository } from "@/lib/users/users.repository";
+import { generateTemporaryPassword } from "@/lib/utils";
+import type { ResetUserPasswordResponse } from "@/shared/types";
 
 export const passwordService = {
   async changePassword(rawInput: unknown): Promise<void> {
@@ -78,5 +85,62 @@ export const passwordService = {
       entityType: "user",
       entityId: currentUser.id,
     });
+  },
+  async resetUserPassword(
+    rawUserId: string,
+  ): Promise<ResetUserPasswordResponse> {
+    const currentUser = await requireUser();
+
+    let userId: string;
+
+    try {
+      userId = validate(z.string().uuid(), rawUserId);
+    } catch {
+      throw new ValidationError("Invalid user ID");
+    }
+
+    const targetUser = await usersRepository.getUserById(userId);
+
+    if (!targetUser) {
+      throw new NotFoundError("User not found");
+    }
+
+    if (!UserPolicy.canManageUser(currentUser, targetUser.roles)) {
+      throw new ForbiddenError();
+    }
+
+    const passwordHistory = await passwordRepository.getPasswordHistory(userId);
+
+    let temporaryPassword = "";
+    let isPreviouslyUsed = true;
+
+    while (isPreviouslyUsed) {
+      temporaryPassword = generateTemporaryPassword();
+      isPreviouslyUsed = false;
+
+      for (const passwordHash of passwordHistory) {
+        if (await verifyPassword(temporaryPassword, passwordHash)) {
+          isPreviouslyUsed = true;
+          break;
+        }
+      }
+    }
+
+    const passwordHash = await hashPassword(temporaryPassword);
+
+    await passwordRepository.resetUserPassword({
+      userId,
+      passwordHash,
+      resetToken: randomUUID(),
+    });
+
+    await AuditService.log({
+      userId: currentUser.id,
+      action: "password:reset",
+      entityType: "user",
+      entityId: userId,
+    });
+
+    return { temporaryPassword };
   },
 };
