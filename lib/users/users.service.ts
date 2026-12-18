@@ -17,7 +17,6 @@ import { validate } from "@/lib/validation";
 import { ROLE_HIERARCHY } from "@/shared/constants";
 import type {
   ChangeUserRolesInput,
-  CreateUserInput,
   PaginatedUsersResponse,
   Role,
   UpdateUserStatusInput,
@@ -85,7 +84,7 @@ export const usersService = {
     };
   },
 
-  async createUser(rawInput: CreateUserInput) {
+  async createUser(rawInput: unknown) {
     const currentUser = await requireUser();
     const input = validate(createUserSchema, rawInput);
 

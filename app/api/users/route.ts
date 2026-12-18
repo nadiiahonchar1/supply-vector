@@ -1,9 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { handleApiError, ValidationError } from "@/lib/errors";
 import { usersService } from "@/lib/users";
-import { handleApiError } from "@/lib/errors";
-
-import type { CreateUserInput } from "@/shared/types";
 
 export async function GET(request: NextRequest) {
   try {
@@ -22,9 +20,15 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: Request) {
   try {
-    const input = (await request.json()) as CreateUserInput;
+    let body: unknown;
 
-    const result = await usersService.createUser(input);
+    try {
+      body = await request.json();
+    } catch {
+      throw new ValidationError("Invalid JSON body");
+    }
+
+    const result = await usersService.createUser(body);
 
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
