@@ -79,7 +79,7 @@ export async function getAuthSession() {
   const user = await getCurrentUser();
 
   if (!user) {
-    throw new UnauthorizedError();
+    return null;
   }
 
   const pendingReset = await passwordRepository.getPendingPasswordReset(
