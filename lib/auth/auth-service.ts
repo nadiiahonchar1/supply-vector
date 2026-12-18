@@ -92,3 +92,11 @@ export async function getAuthSession() {
     passwordResetExpired: pendingReset?.is_expired ?? false,
   };
 }
+
+export async function hasPendingPasswordReset(
+  userId: string,
+): Promise<boolean> {
+  const pendingReset = await passwordRepository.getPendingPasswordReset(userId);
+
+  return pendingReset !== null;
+}
