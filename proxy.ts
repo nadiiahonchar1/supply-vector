@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { getSession } from "@/lib/auth/session";
+import { authRepository } from "@/lib/auth/auth.repository";
 import { hasPendingPasswordReset } from "@/lib/auth/auth-service";
 
 const PUBLIC_PATHS = ["/login", "/api/auth", "/_next", "/favicon.ico"];
@@ -21,7 +21,7 @@ export async function proxy(req: NextRequest) {
     return NextResponse.redirect(new URL("/login", req.url));
   }
 
-  const session = await getSession(token);
+  const session = token ? await authRepository.getSession(token) : null;
 
   if (!session) {
     const res = NextResponse.redirect(new URL("/login", req.url));
