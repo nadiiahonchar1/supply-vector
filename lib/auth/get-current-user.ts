@@ -1,21 +1,12 @@
 import { cache } from "react";
-import { sql } from "@/db";
+
 import { getSessionFromCookie } from "@/lib/auth/session";
 import { ROLES } from "@/shared/constants/roles";
-
 import type { CurrentUser, Role } from "@/shared/types/auth";
 
-const VALID_ROLES = new Set<string>(Object.values(ROLES));
+import { authRepository } from "./auth.repository";
 
-type CurrentUserRow = {
-  id: string;
-  email: string;
-  first_name: string;
-  last_name: string;
-  is_active: boolean;
-  roles: string[];
-  permissions: string[];
-};
+const VALID_ROLES = new Set<string>(Object.values(ROLES));
 
 export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   const session = await getSessionFromCookie();
@@ -24,69 +15,23 @@ export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
     return null;
   }
 
-  const rows = (await sql`
-      SELECT
-        u.id,
-        u.email,
-        u.first_name,
-        u.last_name,
-        u.is_active,
+  const user = await authRepository.getCurrentUser(session.user_id);
 
-        COALESCE(
-          ARRAY_AGG(DISTINCT r.code)
-            FILTER (WHERE r.code IS NOT NULL),
-          ARRAY[]::text[]
-        ) AS roles,
-
-        COALESCE(
-          ARRAY_AGG(DISTINCT p.code)
-            FILTER (WHERE p.code IS NOT NULL),
-          ARRAY[]::text[]
-        ) AS permissions
-
-      FROM users u
-
-      LEFT JOIN user_roles ur
-        ON ur.user_id = u.id
-
-      LEFT JOIN roles r
-        ON r.id = ur.role_id
-
-      LEFT JOIN role_permissions rp
-        ON rp.role_id = r.id
-
-      LEFT JOIN permissions p
-        ON p.id = rp.permission_id
-
-      WHERE u.id = ${session.user_id}
-        AND u.is_active = true
-        AND u.deleted_at IS NULL
-
-      GROUP BY
-        u.id,
-        u.email,
-        u.first_name,
-        u.last_name,
-        u.is_active
-
-      LIMIT 1
-    `) as CurrentUserRow[];
-
-  const row = rows[0];
-
-  if (!row) {
+  if (!user) {
     return null;
   }
 
-  const roles = row.roles.filter((role): role is Role => VALID_ROLES.has(role));
+  const roles = user.roles.filter((role): role is Role =>
+    VALID_ROLES.has(role),
+  );
 
   return {
-    id: row.id,
-    email: row.email,
-    first_name: row.first_name,
-    last_name: row.last_name,
-    is_active: row.is_active,
+    id: user.id,
+    email: user.email,
+    first_name: user.first_name,
+    last_name: user.last_name,
+    is_active: user.is_active,
     roles,
-    permissions: row.permissions,
+    permissions: user.permissions,
   };
 });
