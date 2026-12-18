@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+
 import { getSession } from "@/lib/auth/session";
 import { hasPendingPasswordReset } from "@/lib/auth/auth-service";
 
@@ -8,7 +9,9 @@ export async function proxy(req: NextRequest) {
   const token = req.cookies.get("session")?.value;
   const { pathname } = req.nextUrl;
 
-  const isPublic = PUBLIC_PATHS.some((path) => pathname.startsWith(path));
+  const isPublic = PUBLIC_PATHS.some(
+    (path) => pathname === path || pathname.startsWith(`${path}/`),
+  );
 
   if (isPublic) {
     return NextResponse.next();
@@ -27,13 +30,14 @@ export async function proxy(req: NextRequest) {
   }
 
   const isApiRoute = pathname.startsWith("/api");
-  const isProfilePage = pathname.startsWith("/profile");
+  const isChangePasswordPage =
+    pathname === "/change-password" || pathname.startsWith("/change-password/");
 
-  if (!isApiRoute && !isProfilePage) {
+  if (!isApiRoute && !isChangePasswordPage) {
     const mustChangePassword = await hasPendingPasswordReset(session.user_id);
 
     if (mustChangePassword) {
-      return NextResponse.redirect(new URL("/profile?forceChange=1", req.url));
+      return NextResponse.redirect(new URL("/change-password", req.url));
     }
   }
 
