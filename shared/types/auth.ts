@@ -36,3 +36,8 @@ export type ChangePasswordInput = {
   currentPassword: string;
   newPassword: string;
 };
+
+export type AuthSession = CurrentUser & {
+  mustChangePassword: boolean;
+  passwordResetExpired: boolean;
+};
