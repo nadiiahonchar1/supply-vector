@@ -3,7 +3,7 @@ import { Inter } from "next/font/google";
 
 import "./globals.css";
 
-import { getCurrentUser } from "@/lib/auth/server";
+import { getAuthSession } from "@/lib/auth/server";
 import { AppShell } from "@/features/app-shell";
 import { AppProviders } from "@/providers/AppProviders";
 
@@ -24,7 +24,7 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const currentUser = await getCurrentUser();
+  const currentUser = await getAuthSession();
 
   return (
     <html lang="uk">
