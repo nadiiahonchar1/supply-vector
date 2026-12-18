@@ -39,7 +39,8 @@ export type AuditAction =
   | "inventory:unblock"
   | "inventory:confirm"
   | "storage_point_responsible:assign"
-  | "storage_point_responsible:end";
+  | "storage_point_responsible:end"
+  | "password:reset";
 
 export type AuditLogInput = {
   userId?: string | null;
