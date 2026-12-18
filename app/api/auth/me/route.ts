@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
-import { requireUser } from "@/lib/auth";
+
+import { getAuthSession } from "@/lib/auth/server";
 import { handleApiError } from "@/lib/errors";
 
 export async function GET() {
   try {
-    const user = await requireUser();
+    const session = await getAuthSession();
 
-    return NextResponse.json(user);
+    return NextResponse.json(session);
   } catch (error) {
     return handleApiError(error);
   }
