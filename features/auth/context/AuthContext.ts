@@ -1,11 +1,11 @@
 "use client";
 
 import { createContext } from "react";
-import type { CurrentUser } from "@/shared/types";
+import type { AuthSession } from "@/shared/types";
 
 export type AuthContextValue = {
-  user: CurrentUser | null;
-  setUser: (user: CurrentUser | null) => void;
+  user: AuthSession | null;
+  setUser: (user: AuthSession | null) => void;
   logout: () => Promise<void>;
   isAuthenticated: boolean;
 };
