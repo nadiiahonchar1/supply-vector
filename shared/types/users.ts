@@ -40,3 +40,6 @@ export type PaginatedUsersResponse = {
   page: number;
   totalPages: number;
 };
+export type ResetUserPasswordResponse = {
+  temporaryPassword: string;
+};
