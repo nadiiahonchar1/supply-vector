@@ -1,141 +1,58 @@
-import { sql } from "@/db";
-
-import { PROFILE_TEXT } from "@/features/profile";
-import {
-  getCurrentUser,
-  hashPassword,
-  verifyPassword,
-} from "@/lib/auth/server";
-import {
-  UnauthorizedError,
-  ValidationError,
-  NotFoundError,
-} from "@/lib/errors";
+import { AuditService } from "@/lib/audit";
+import { requireUser } from "@/lib/auth/permissions";
+import { NotFoundError } from "@/lib/errors";
+import { validate } from "@/lib/validation";
 
 import type { CurrentUser } from "@/shared/types";
+import { updateProfileSchema } from "@/shared/validation";
 
-export type UpdateProfileDto = {
-  first_name: string;
-  last_name: string;
-};
+import { profileRepository } from "./profile.repository";
 
-export type ChangePasswordDto = {
-  currentPassword: string;
-  newPassword: string;
-};
+export const profileService = {
+  async getProfile(): Promise<CurrentUser> {
+    return requireUser();
+  },
 
-export class ProfileService {
-  static async getProfile(): Promise<CurrentUser> {
-    const user = await getCurrentUser();
+  async updateProfile(rawInput: unknown): Promise<CurrentUser> {
+    const currentUser = await requireUser();
+    const input = validate(updateProfileSchema, rawInput);
 
-    if (!user) {
-      throw new UnauthorizedError();
+    const hasChanges =
+      currentUser.first_name !== input.first_name ||
+      currentUser.last_name !== input.last_name;
+
+    if (!hasChanges) {
+      return currentUser;
     }
 
-    return user;
-  }
+    const updatedProfile = await profileRepository.updateProfile(
+      currentUser.id,
+      input,
+    );
 
-  static async updateProfile(data: UpdateProfileDto): Promise<CurrentUser> {
-    const currentUser = await this.getProfile();
+    if (!updatedProfile) {
+      throw new NotFoundError("User profile not found");
+    }
 
-    const users = (await sql`
-  UPDATE users
-  SET
-    first_name = ${data.first_name},
-    last_name = ${data.last_name}
-  WHERE id = ${currentUser.id}
-  RETURNING
-    id,
-    email,
-    first_name,
-    last_name,
-    is_active
-`) as Omit<CurrentUser, "roles" | "permissions">[];
+    await AuditService.log({
+      userId: currentUser.id,
+      action: "user:update",
+      entityType: "user",
+      entityId: currentUser.id,
+      oldValues: {
+        first_name: currentUser.first_name,
+        last_name: currentUser.last_name,
+      },
+      newValues: {
+        first_name: updatedProfile.first_name,
+        last_name: updatedProfile.last_name,
+      },
+    });
 
     return {
-      ...users[0],
+      ...updatedProfile,
       roles: currentUser.roles,
       permissions: currentUser.permissions,
     };
-  }
-
-  static async changePassword(data: ChangePasswordDto): Promise<void> {
-    const currentUser = await this.getProfile();
-
-    const users = (await sql`
-      SELECT password_hash
-      FROM users
-      WHERE id = ${currentUser.id}
-      LIMIT 1
-    `) as { password_hash: string }[];
-
-    const currentPasswordHash = users[0]?.password_hash;
-
-    if (!currentPasswordHash) {
-      throw new NotFoundError(PROFILE_TEXT.error.not_found);
-    }
-
-    const isCurrentPasswordValid = await verifyPassword(
-      data.currentPassword,
-      currentPasswordHash,
-    );
-
-    if (!isCurrentPasswordValid) {
-      throw new ValidationError(PROFILE_TEXT.error.wrong);
-    }
-
-    const sameAsCurrent = await verifyPassword(
-      data.newPassword,
-      currentPasswordHash,
-    );
-
-    if (sameAsCurrent) {
-      throw new ValidationError(PROFILE_TEXT.error.not_new);
-    }
-
-    const previousPasswords = (await sql`
-      SELECT password_hash
-      FROM password_history
-      WHERE user_id = ${currentUser.id}
-      ORDER BY created_at DESC
-      LIMIT 5
-    `) as { password_hash: string }[];
-
-    for (const previous of previousPasswords) {
-      const alreadyUsed = await verifyPassword(
-        data.newPassword,
-        previous.password_hash,
-      );
-
-      if (alreadyUsed) {
-        throw new ValidationError(PROFILE_TEXT.error.in_top_five);
-      }
-    }
-
-    const newPasswordHash = await hashPassword(data.newPassword);
-
-    await sql`
-      UPDATE users
-      SET password_hash = ${newPasswordHash}
-      WHERE id = ${currentUser.id}
-    `;
-
-    await sql`
-      INSERT INTO password_history (
-        user_id,
-        password_hash
-      )
-      VALUES (
-        ${currentUser.id},
-        ${newPasswordHash}
-      )
-    `;
-
-    await sql`
-      UPDATE password_resets
-      SET used_at = NOW()
-      WHERE user_id = ${currentUser.id}
-        AND used_at IS NULL
-    `;
-  }
-}
+  },
+};
