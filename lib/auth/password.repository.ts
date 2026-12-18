@@ -1,5 +1,7 @@
 import { sql } from "@/db";
 
+import { TEMPORARY_PASSWORD_LIFETIME_DAYS } from "@/shared/constants";
+
 export type PasswordResetRecord = {
   id: string;
   is_expired: boolean;
@@ -102,5 +104,49 @@ export const passwordRepository = {
     `) as UpdatedPasswordRow[];
 
     return rows.length > 0;
+  },
+  async resetUserPassword(input: {
+    userId: string;
+    passwordHash: string;
+    resetToken: string;
+  }): Promise<void> {
+    await sql.transaction([
+      sql`
+      UPDATE users
+      SET
+        password_hash = ${input.passwordHash},
+        updated_at = NOW()
+      WHERE id = ${input.userId}::UUID
+        AND deleted_at IS NULL
+    `,
+      sql`
+      UPDATE password_resets
+      SET used_at = NOW()
+      WHERE user_id = ${input.userId}::UUID
+        AND used_at IS NULL
+    `,
+      sql`
+      INSERT INTO password_history (
+        user_id,
+        password_hash
+      )
+      VALUES (
+        ${input.userId}::UUID,
+        ${input.passwordHash}
+      )
+    `,
+      sql`
+      INSERT INTO password_resets (
+        user_id,
+        token,
+        expires_at
+      )
+      VALUES (
+        ${input.userId}::UUID,
+        ${input.resetToken},
+        NOW() + (${TEMPORARY_PASSWORD_LIFETIME_DAYS} * INTERVAL '1 day')
+      )
+    `,
+    ]);
   },
 };
