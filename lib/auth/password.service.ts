@@ -105,6 +105,10 @@ export const passwordService = {
       throw new NotFoundError("User not found");
     }
 
+    if (!targetUser.is_active) {
+      throw new ConflictError("Cannot reset password for an inactive user");
+    }
+
     if (!UserPolicy.canManageUser(currentUser, targetUser.roles)) {
       throw new ForbiddenError();
     }
