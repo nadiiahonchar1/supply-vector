@@ -1,7 +1,7 @@
 import { UnauthorizedError } from "@/lib/errors";
 
 import type { LoginInput } from "@/shared/types";
-
+import { getCurrentUser } from "./get-current-user";
 import { verifyPassword } from "./password";
 import { passwordRepository } from "./password.repository";
 import { createSession, deleteCurrentSession } from "./session";
@@ -73,4 +73,22 @@ export async function loginUser(input: LoginInput) {
 
 export async function logoutUser(): Promise<void> {
   await deleteCurrentSession();
+}
+
+export async function getAuthSession() {
+  const user = await getCurrentUser();
+
+  if (!user) {
+    throw new UnauthorizedError();
+  }
+
+  const pendingReset = await passwordRepository.getPendingPasswordReset(
+    user.id,
+  );
+
+  return {
+    ...user,
+    mustChangePassword: Boolean(pendingReset),
+    passwordResetExpired: pendingReset?.is_expired ?? false,
+  };
 }
