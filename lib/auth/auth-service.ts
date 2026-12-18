@@ -1,37 +1,16 @@
 import { UnauthorizedError } from "@/lib/errors";
-
 import type { LoginInput } from "@/shared/types";
+
+import { authRepository } from "./auth.repository";
 import { getCurrentUser } from "./get-current-user";
-import { verifyPassword } from "./password";
 import { passwordRepository } from "./password.repository";
+import { verifyPassword } from "./password";
 import { createSession, deleteCurrentSession } from "./session";
-
-import { sql } from "@/db";
-
-type LoginUserRow = {
-  id: string;
-  email: string;
-  password_hash: string;
-  is_active: boolean;
-  deleted_at: string | null;
-};
 
 export async function loginUser(input: LoginInput) {
   const email = input.email.trim().toLowerCase();
 
-  const rows = (await sql`
-    SELECT
-      id,
-      email,
-      password_hash,
-      is_active,
-      deleted_at
-    FROM users
-    WHERE LOWER(email) = ${email}
-    LIMIT 1
-  `) as LoginUserRow[];
-
-  const user = rows[0];
+  const user = await authRepository.getUserForLogin(email);
 
   if (!user || !user.is_active || user.deleted_at !== null) {
     throw new UnauthorizedError("Invalid email or password");
@@ -56,12 +35,7 @@ export async function loginUser(input: LoginInput) {
     );
   }
 
-  await sql`
-    UPDATE users
-    SET last_login_at = NOW()
-    WHERE id = ${user.id}
-  `;
-
+  await authRepository.updateLastLogin(user.id);
   await createSession(user.id);
 
   return {
