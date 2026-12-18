@@ -13,8 +13,7 @@ import {
 } from "@/components/ui";
 import { ROLES } from "@/shared/constants";
 import type { Role } from "@/shared/types";
-import { RolePolicy } from "@/lib/auth";
-import { useAuth } from "@/features/auth";
+
 import { useChangeRole, changeRoleSchema, USERS_TEXT } from "@/features/users";
 
 import type { User, ChangeRoleInput } from "@/features/users";
@@ -37,17 +36,11 @@ export function ChangeRoleForm({ user, onSuccess }: Props) {
   });
 
   const { mutateAsync, isPending, error } = useChangeRole();
-  const { user: currentUser } = useAuth();
-  if (!currentUser) {
-    return null;
-  }
 
-  const roleOptions = (Object.values(ROLES) as Role[])
-    .filter((role) => RolePolicy.canAssignRoles(currentUser, [role]))
-    .map((role) => ({
-      value: role,
-      label: USERS_TEXT.role[role],
-    }));
+  const roleOptions = (Object.values(ROLES) as Role[]).map((role) => ({
+    value: role,
+    label: USERS_TEXT.role[role],
+  }));
 
   const onSubmit = async (data: ChangeRoleInput) => {
     try {
