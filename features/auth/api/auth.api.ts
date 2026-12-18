@@ -1,13 +1,13 @@
 import { apiClient } from "@/lib/api-client";
 
-import type { CurrentUser, LoginInput, LoginResponse } from "@/shared/types";
+import type { AuthSession, LoginInput, LoginResponse } from "@/shared/types";
 
 function login(data: LoginInput) {
   return apiClient.post<LoginResponse>("/api/auth/login", data);
 }
 
 function me() {
-  return apiClient.get<CurrentUser>("/api/auth/me");
+  return apiClient.get<AuthSession>("/api/auth/me");
 }
 
 function logout() {
