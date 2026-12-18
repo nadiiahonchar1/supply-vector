@@ -1,12 +1,12 @@
 import { ProfilePage } from "@/features/profile";
-import { ProfileService } from "@/lib/profile";
+import { profileService } from "@/lib/profile";
 
 type PageProps = {
   searchParams: Promise<{ forceChange?: string }>;
 };
 
 export default async function Page({ searchParams }: PageProps) {
-  const profile = await ProfileService.getProfile();
+  const profile = await profileService.getProfile();
   const { forceChange } = await searchParams;
 
   return (
