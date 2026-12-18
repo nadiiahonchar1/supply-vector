@@ -3,16 +3,16 @@
 import { useCallback, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AuthContext, logout } from "@/features/auth";
-import type { CurrentUser } from "@/shared/types";
+import type { AuthSession } from "@/shared/types";
 
 type AuthProviderProps = {
   children: React.ReactNode;
-  initialUser: CurrentUser | null;
+  initialUser: AuthSession | null;
 };
 
 export function AuthProvider({ children, initialUser }: AuthProviderProps) {
   const router = useRouter();
-  const [user, setUser] = useState<CurrentUser | null>(initialUser);
+  const [user, setUser] = useState<AuthSession | null>(initialUser);
 
   const handleLogout = useCallback(async () => {
     await logout();
