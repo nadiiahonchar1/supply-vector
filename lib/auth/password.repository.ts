@@ -124,48 +124,62 @@ export const passwordRepository = {
     userId: string;
     passwordHash: string;
     resetToken: string;
-  }): Promise<void> {
-    await sql.transaction([
-      sql`
+  }): Promise<boolean> {
+    const rows = (await sql`
+    WITH updated_user AS (
       UPDATE users
       SET
         password_hash = ${input.passwordHash},
         updated_at = NOW()
       WHERE id = ${input.userId}::UUID
+        AND is_active = TRUE
         AND deleted_at IS NULL
-    `,
-      sql`
+      RETURNING id
+    ),
+    consumed_resets AS (
       UPDATE password_resets
       SET used_at = NOW()
-      WHERE user_id = ${input.userId}::UUID
+      WHERE user_id IN (
+        SELECT id FROM updated_user
+      )
         AND used_at IS NULL
-    `,
-      sql`
+      RETURNING id
+    ),
+    inserted_history AS (
       INSERT INTO password_history (
         user_id,
         password_hash
       )
-      VALUES (
-        ${input.userId}::UUID,
+      SELECT
+        id,
         ${input.passwordHash}
-      )
-    `,
-      sql`
+      FROM updated_user
+      RETURNING user_id
+    ),
+    inserted_reset AS (
       INSERT INTO password_resets (
         user_id,
         token,
         expires_at
       )
-      VALUES (
-        ${input.userId}::UUID,
+      SELECT
+        id,
         ${input.resetToken},
         NOW() + (${TEMPORARY_PASSWORD_LIFETIME_DAYS} * INTERVAL '1 day')
-      )
-    `,
-      sql`
+      FROM updated_user
+      RETURNING user_id
+    ),
+    deleted_sessions AS (
       DELETE FROM sessions
-      WHERE user_id = ${input.userId}::UUID
-    `,
-    ]);
+      WHERE user_id IN (
+        SELECT id FROM updated_user
+      )
+      RETURNING id
+    )
+    SELECT id
+    FROM updated_user
+  `) as { id: string }[];
+
+    return rows.length > 0;
   },
 };
