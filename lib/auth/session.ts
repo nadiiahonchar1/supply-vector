@@ -57,3 +57,16 @@ export async function deleteCurrentSession(): Promise<void> {
 
   await deleteSession(token);
 }
+
+export async function revokeUserSessions(
+  userId: string,
+  preserveCurrentSession = false,
+): Promise<void> {
+  const cookieStore = await cookies();
+  const currentToken = cookieStore.get(SESSION_COOKIE)?.value;
+
+  await authRepository.deleteUserSessions(
+    userId,
+    preserveCurrentSession ? currentToken : undefined,
+  );
+}
