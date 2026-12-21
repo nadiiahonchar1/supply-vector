@@ -1,5 +1,7 @@
 import { UnauthorizedError } from "@/lib/errors";
-import type { LoginInput } from "@/shared/types";
+import { AuditService } from "@/lib/audit";
+import { validate } from "@/lib/validation";
+import { loginSchema } from "@/shared/validation";
 
 import { authRepository } from "./auth.repository";
 import { getCurrentUser } from "./get-current-user";
@@ -7,7 +9,16 @@ import { passwordRepository } from "./password.repository";
 import { verifyPassword } from "./password";
 import { createSession, deleteCurrentSession } from "./session";
 
-export async function loginUser(input: LoginInput) {
+type AuthRequestMetadata = {
+  ipAddress?: string | null;
+  userAgent?: string | null;
+};
+
+export async function loginUser(
+  rawInput: unknown,
+  metadata: AuthRequestMetadata = {},
+) {
+  const input = validate(loginSchema, rawInput);
   const email = input.email.trim().toLowerCase();
 
   const user = await authRepository.getUserForLogin(email);
@@ -38,6 +49,15 @@ export async function loginUser(input: LoginInput) {
   await authRepository.updateLastLogin(user.id);
   await createSession(user.id);
 
+  await AuditService.log({
+    userId: user.id,
+    action: "auth:login",
+    entityType: "auth",
+    entityId: user.id,
+    ipAddress: metadata.ipAddress,
+    userAgent: metadata.userAgent,
+  });
+
   return {
     userId: user.id,
     email: user.email,
@@ -45,8 +65,25 @@ export async function loginUser(input: LoginInput) {
   };
 }
 
-export async function logoutUser(): Promise<void> {
+export async function logoutUser(
+  metadata: AuthRequestMetadata = {},
+): Promise<void> {
+  const user = await getCurrentUser();
+
   await deleteCurrentSession();
+
+  if (!user) {
+    return;
+  }
+
+  await AuditService.log({
+    userId: user.id,
+    action: "auth:logout",
+    entityType: "auth",
+    entityId: user.id,
+    ipAddress: metadata.ipAddress,
+    userAgent: metadata.userAgent,
+  });
 }
 
 export async function getAuthSession() {
