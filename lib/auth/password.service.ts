@@ -18,6 +18,7 @@ import { passwordRepository } from "./password.repository";
 import { usersRepository } from "@/lib/users/users.repository";
 import { generateTemporaryPassword } from "@/lib/utils";
 import type { ResetUserPasswordResponse } from "@/shared/types";
+import { revokeUserSessions } from "./session";
 
 export const passwordService = {
   async changePassword(rawInput: unknown): Promise<void> {
@@ -79,6 +80,8 @@ export const passwordService = {
       );
     }
 
+    await revokeUserSessions(currentUser.id, true);
+
     await AuditService.log({
       userId: currentUser.id,
       action: "password:change",
@@ -137,6 +140,8 @@ export const passwordService = {
       passwordHash,
       resetToken: randomUUID(),
     });
+
+    await revokeUserSessions(userId);
 
     await AuditService.log({
       userId: currentUser.id,
