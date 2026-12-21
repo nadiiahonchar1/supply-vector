@@ -89,6 +89,7 @@ export const passwordService = {
       entityId: currentUser.id,
     });
   },
+  
   async resetUserPassword(
     rawUserId: string,
   ): Promise<ResetUserPasswordResponse> {

@@ -267,14 +267,30 @@ export const usersRepository = {
     ]);
   },
 
-  async updateUserStatus(userId: string, isActive: boolean): Promise<void> {
-    await sql`
+  async updateUserStatus(userId: string, isActive: boolean): Promise<boolean> {
+    const rows = await sql`
+    WITH updated_user AS (
       UPDATE users
       SET
         is_active = ${isActive},
         updated_at = NOW()
       WHERE id = ${userId}::UUID
         AND deleted_at IS NULL
-    `;
+      RETURNING id
+    ),
+    deleted_sessions AS (
+      DELETE FROM sessions
+      WHERE user_id IN (
+        SELECT id
+        FROM updated_user
+      )
+        AND ${!isActive}
+      RETURNING id
+    )
+    SELECT id
+    FROM updated_user
+  `;
+
+    return rows.length > 0;
   },
 };
