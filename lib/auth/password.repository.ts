@@ -66,12 +66,12 @@ export const passwordRepository = {
     passwordResetId: string | null;
     currentSessionToken: string | null;
   }): Promise<boolean> {
-    const results = await sql.transaction([
-      sql`
+    const rows = (await sql`
     WITH consumed_reset AS (
       UPDATE password_resets
       SET used_at = NOW()
       WHERE id = ${input.passwordResetId}::UUID
+        AND user_id = ${input.userId}::UUID
         AND used_at IS NULL
         AND expires_at > NOW()
       RETURNING user_id
@@ -93,28 +93,33 @@ export const passwordRepository = {
           )
         )
       RETURNING id
+    ),
+    inserted_history AS (
+      INSERT INTO password_history (
+        user_id,
+        password_hash
+      )
+      SELECT
+        id,
+        ${input.passwordHash}
+      FROM updated_user
+      RETURNING user_id
+    ),
+    deleted_sessions AS (
+      DELETE FROM sessions
+      WHERE user_id IN (
+        SELECT id FROM updated_user
+      )
+        AND token IS DISTINCT FROM ${input.currentSessionToken}
+      RETURNING id
     )
-    INSERT INTO password_history (
-      user_id,
-      password_hash
-    )
-    SELECT
-      id,
-      ${input.passwordHash}
+    SELECT id AS user_id
     FROM updated_user
-    RETURNING user_id
-  `,
-      sql`
-    DELETE FROM sessions
-    WHERE user_id = ${input.userId}::UUID
-      AND token IS DISTINCT FROM ${input.currentSessionToken}
-  `,
-    ]);
-
-    const rows = results[0] as UpdatedPasswordRow[];
+  `) as UpdatedPasswordRow[];
 
     return rows.length > 0;
   },
+
   async resetUserPassword(input: {
     userId: string;
     passwordHash: string;
