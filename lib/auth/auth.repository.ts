@@ -158,23 +158,4 @@ export const authRepository = {
       WHERE token = ${token}
     `;
   },
-
-  async deleteUserSessions(
-    userId: string,
-    exceptToken?: string,
-  ): Promise<void> {
-    if (exceptToken) {
-      await sql`
-      DELETE FROM sessions
-      WHERE user_id = ${userId}::UUID
-        AND token <> ${exceptToken}
-    `;
-      return;
-    }
-
-    await sql`
-    DELETE FROM sessions
-    WHERE user_id = ${userId}::UUID
-  `;
-  },
 };
