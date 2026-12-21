@@ -16,10 +16,8 @@ import { validate } from "@/lib/validation";
 
 import { ROLE_HIERARCHY } from "@/shared/constants";
 import type {
-  ChangeUserRolesInput,
   PaginatedUsersResponse,
   Role,
-  UpdateUserStatusInput,
   UsersQuery, 
 } from "@/shared/types";
 import {
@@ -148,7 +146,7 @@ export const usersService = {
     };
   },
 
-  async changeRoles(userId: string, rawInput: ChangeUserRolesInput) {
+  async changeRoles(userId: string, rawInput: unknown) {
     const currentUser = await requireUser();
     const id = validateId(userId, "user ID");
     const input = validate(changeUserRolesSchema, rawInput);
@@ -200,7 +198,7 @@ export const usersService = {
     return updatedUser;
   },
 
-  async updateUserStatus(userId: string, rawInput: UpdateUserStatusInput) {
+  async updateUserStatus(userId: string, rawInput: unknown) {
     const currentUser = await requireUser();
     const id = validateId(userId, "user ID");
     const input = validate(updateUserStatusSchema, rawInput);
