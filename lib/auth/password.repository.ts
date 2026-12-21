@@ -64,44 +64,54 @@ export const passwordRepository = {
     userId: string;
     passwordHash: string;
     passwordResetId: string | null;
+    currentSessionToken: string | null;
   }): Promise<boolean> {
-    const rows = (await sql`
-      WITH consumed_reset AS (
-        UPDATE password_resets
-        SET used_at = NOW()
-        WHERE id = ${input.passwordResetId}::UUID
-          AND used_at IS NULL
-          AND expires_at > NOW()
-        RETURNING user_id
-      ),
-      updated_user AS (
-        UPDATE users
-        SET
-          password_hash = ${input.passwordHash},
-          updated_at = NOW()
-        WHERE id = ${input.userId}::UUID
-          AND is_active = TRUE
-          AND deleted_at IS NULL
-          AND (
-            ${input.passwordResetId}::UUID IS NULL
-            OR EXISTS (
-              SELECT 1
-              FROM consumed_reset
-              WHERE user_id = ${input.userId}::UUID
-            )
-          )
-        RETURNING id
-      )
-      INSERT INTO password_history (
-        user_id,
-        password_hash
-      )
-      SELECT
-        id,
-        ${input.passwordHash}
-      FROM updated_user
+    const results = await sql.transaction([
+      sql`
+    WITH consumed_reset AS (
+      UPDATE password_resets
+      SET used_at = NOW()
+      WHERE id = ${input.passwordResetId}::UUID
+        AND used_at IS NULL
+        AND expires_at > NOW()
       RETURNING user_id
-    `) as UpdatedPasswordRow[];
+    ),
+    updated_user AS (
+      UPDATE users
+      SET
+        password_hash = ${input.passwordHash},
+        updated_at = NOW()
+      WHERE id = ${input.userId}::UUID
+        AND is_active = TRUE
+        AND deleted_at IS NULL
+        AND (
+          ${input.passwordResetId}::UUID IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM consumed_reset
+            WHERE user_id = ${input.userId}::UUID
+          )
+        )
+      RETURNING id
+    )
+    INSERT INTO password_history (
+      user_id,
+      password_hash
+    )
+    SELECT
+      id,
+      ${input.passwordHash}
+    FROM updated_user
+    RETURNING user_id
+  `,
+      sql`
+    DELETE FROM sessions
+    WHERE user_id = ${input.userId}::UUID
+      AND token IS DISTINCT FROM ${input.currentSessionToken}
+  `,
+    ]);
+
+    const rows = results[0] as UpdatedPasswordRow[];
 
     return rows.length > 0;
   },
@@ -146,6 +156,10 @@ export const passwordRepository = {
         ${input.resetToken},
         NOW() + (${TEMPORARY_PASSWORD_LIFETIME_DAYS} * INTERVAL '1 day')
       )
+    `,
+      sql`
+      DELETE FROM sessions
+      WHERE user_id = ${input.userId}::UUID
     `,
     ]);
   },

@@ -18,7 +18,7 @@ import { passwordRepository } from "./password.repository";
 import { usersRepository } from "@/lib/users/users.repository";
 import { generateTemporaryPassword } from "@/lib/utils";
 import type { ResetUserPasswordResponse } from "@/shared/types";
-import { revokeUserSessions } from "./session";
+import { getCurrentSessionToken } from "./session";
 
 export const passwordService = {
   async changePassword(rawInput: unknown): Promise<void> {
@@ -67,11 +67,13 @@ export const passwordService = {
     }
 
     const newPasswordHash = await hashPassword(input.newPassword);
+    const currentSessionToken = await getCurrentSessionToken();
 
     const updated = await passwordRepository.updatePassword({
       userId: currentUser.id,
       passwordHash: newPasswordHash,
       passwordResetId: pendingReset?.id ?? null,
+      currentSessionToken,
     });
 
     if (!updated) {
@@ -79,8 +81,6 @@ export const passwordService = {
         "Password could not be changed. Please try again.",
       );
     }
-
-    await revokeUserSessions(currentUser.id, true);
 
     await AuditService.log({
       userId: currentUser.id,
@@ -140,8 +140,6 @@ export const passwordService = {
       passwordHash,
       resetToken: randomUUID(),
     });
-
-    await revokeUserSessions(userId);
 
     await AuditService.log({
       userId: currentUser.id,
