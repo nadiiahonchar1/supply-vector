@@ -1,23 +1,17 @@
 import { NextResponse } from "next/server";
 
-import { getCurrentUser, logoutUser } from "@/lib/auth/server";
-import { AuditService } from "@/lib/audit";
+import { logoutUser } from "@/lib/auth/server";
 import { handleApiError } from "@/lib/errors";
 
-export async function POST() {
+export async function POST(request: Request) {
   try {
-    const user = await getCurrentUser();
+    const forwardedFor = request.headers.get("x-forwarded-for");
+    const ipAddress = forwardedFor?.split(",")[0]?.trim() ?? null;
 
-    await logoutUser();
-
-    if (user) {
-      await AuditService.log({
-        userId: user.id,
-        action: "auth:logout",
-        entityType: "auth",
-        entityId: user.id,
-      });
-    }
+    await logoutUser({
+      ipAddress,
+      userAgent: request.headers.get("user-agent"),
+    });
 
     return NextResponse.json({
       success: true,
