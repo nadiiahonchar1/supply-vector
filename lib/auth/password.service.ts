@@ -135,11 +135,17 @@ export const passwordService = {
 
     const passwordHash = await hashPassword(temporaryPassword);
 
-    await passwordRepository.resetUserPassword({
+    const resetSuccessful = await passwordRepository.resetUserPassword({
       userId,
       passwordHash,
       resetToken: randomUUID(),
     });
+
+    if (!resetSuccessful) {
+      throw new ConflictError(
+        "Password reset could not be completed. Please try again.",
+      );
+    }
 
     await AuditService.log({
       userId: currentUser.id,
