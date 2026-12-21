@@ -217,7 +217,16 @@ export const usersService = {
       return targetUser;
     }
 
-    await usersRepository.updateUserStatus(id, input.is_active);
+    const statusUpdated = await usersRepository.updateUserStatus(
+      id,
+      input.is_active,
+    );
+
+    if (!statusUpdated) {
+      throw new ConflictError(
+        "User status could not be updated. Please try again.",
+      );
+    }
 
     const updatedUser = await usersRepository.getUserById(id);
 
