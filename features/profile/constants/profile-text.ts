@@ -66,7 +66,6 @@ export const PROFILE_TEXT = {
   error: {
     profileNotFound: "Профіль користувача не знайдено.",
     incorrectCurrentPassword: "Поточний пароль неправильний.",
-    passwordMustBeDifferent: "Новий пароль повинен відрізнятися від поточного.",
     passwordAlreadyUsed:
       "Не можна повторно використовувати раніше використаний пароль.",
     passwordResetExpired:
@@ -76,6 +75,5 @@ export const PROFILE_TEXT = {
 
   common: {
     loading: "Завантаження...",
-    cancel: "Скасувати",
   },
 } as const;
