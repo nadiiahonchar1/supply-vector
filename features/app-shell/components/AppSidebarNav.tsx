@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+
 import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui";
-import { navigation } from "@/features/app-shell";
+
+import { navigation } from "../config/navigation";
 
 export function AppSidebarNav() {
   const pathname = usePathname();
@@ -25,7 +27,6 @@ export function AppSidebarNav() {
             <SidebarMenuButton asChild isActive={isActive}>
               <Link href={item.href}>
                 <Icon className="size-4" />
-
                 <span>{item.title}</span>
               </Link>
             </SidebarMenuButton>
