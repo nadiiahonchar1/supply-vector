@@ -14,9 +14,9 @@ type AppShellProps = {
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname();
 
-  const isPublicPage = pathname.startsWith("/login");
+  const isLoginPage = pathname === "/login" || pathname.startsWith("/login/");
 
-  if (isPublicPage) {
+  if (isLoginPage) {
     return children;
   }
 
