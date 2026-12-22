@@ -7,12 +7,10 @@ import toast from "react-hot-toast";
 
 import { Button, Input, Label } from "@/components/ui";
 import { useAuth } from "@/features/auth";
-import {
-  PROFILE_TEXT,
-  updateProfileSchema,
-  useUpdateProfile,
-} from "@/features/profile";
-import type { UpdateProfileFormValues } from "@/features/profile/validation";
+import { useUpdateProfile } from "@/features/profile/api/hooks/useUpdateProfile";
+import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
+import { updateProfileSchema } from "@/features/profile/validation/profile.schema";
+import type { UpdateProfileFormValues } from "@/features/profile/validation/profile.schema";
 
 export function ProfileForm() {
   const { user, setUser } = useAuth();

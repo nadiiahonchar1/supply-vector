@@ -1,20 +1,21 @@
-import { apiClient } from "@/lib/api-client";
+import { apiClient } from "@/shared/api";
+
 import type {
-  Profile,
+  CurrentUser,
   UpdateProfileInput,
   ChangePasswordInput,
-} from "@/features/profile";
+} from "@/shared/types";
 
 export const ProfileApi = {
-  getProfile() {
-    return apiClient.get<Profile>("/api/profile");
+  getProfile(): Promise<CurrentUser> {
+    return apiClient.get<CurrentUser>("/api/profile");
   },
 
-  updateProfile(data: UpdateProfileInput) {
-    return apiClient.patch<Profile>("/api/profile", data);
+  updateProfile(data: UpdateProfileInput): Promise<CurrentUser> {
+    return apiClient.patch<CurrentUser>("/api/profile", data);
   },
 
-  changePassword(data: ChangePasswordInput) {
+  changePassword(data: ChangePasswordInput): Promise<{ success: true }> {
     return apiClient.post<{ success: true }>("/api/profile/password", data);
   },
 };
