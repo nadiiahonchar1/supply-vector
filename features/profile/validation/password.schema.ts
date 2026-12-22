@@ -30,9 +30,15 @@ export const changePasswordFormSchema = z
       .string()
       .min(1, PROFILE_TEXT.validation.confirmPasswordRequired),
   })
-  .refine((data) => data.newPassword === data.confirmPassword, {
-    path: ["confirmPassword"],
-    message: PROFILE_TEXT.validation.passwordsDoNotMatch,
-  });
+  .refine(
+    (data) =>
+      !data.newPassword ||
+      !data.confirmPassword ||
+      data.newPassword === data.confirmPassword,
+    {
+      path: ["confirmPassword"],
+      message: PROFILE_TEXT.validation.passwordsDoNotMatch,
+    },
+  );
 
 export type ChangePasswordFormValues = z.infer<typeof changePasswordFormSchema>;
