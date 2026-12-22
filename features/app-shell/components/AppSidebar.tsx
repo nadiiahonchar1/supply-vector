@@ -7,7 +7,10 @@ import {
   SidebarHeader,
   SidebarRail,
 } from "@/components/ui";
-import { APP_NAME, AppSidebarNav, APP_SHELL_TEXT } from "@/features/app-shell";
+
+import { APP_NAME } from "../config/app";
+import { APP_SHELL_TEXT } from "../constants/app-shell-text";
+import { AppSidebarNav } from "./AppSidebarNav";
 
 export function AppSidebar() {
   return (
