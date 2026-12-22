@@ -8,14 +8,20 @@ import {
 
 import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
 import type { Profile } from "@/features/profile/types";
+import type { Role } from "@/shared/types";
 
 type ProfileInfoCardProps = {
   profile: Profile;
 };
 
-export function ProfileInfoCard({ profile }: ProfileInfoCardProps) {
-  const roleNames: Record<string, string> = PROFILE_TEXT.roles;
+const ROLE_NAMES: Record<Role, string> = {
+  superadmin: PROFILE_TEXT.roles.superadmin,
+  admin: PROFILE_TEXT.roles.admin,
+  manager: PROFILE_TEXT.roles.manager,
+  operator: PROFILE_TEXT.roles.operator,
+};
 
+export function ProfileInfoCard({ profile }: ProfileInfoCardProps) {
   return (
     <Card>
       <CardHeader>
@@ -43,7 +49,7 @@ export function ProfileInfoCard({ profile }: ProfileInfoCardProps) {
           <div className="flex flex-wrap gap-2">
             {profile.roles.map((role) => (
               <Badge key={role} variant="outline">
-                {roleNames[role] ?? role}
+                {ROLE_NAMES[role]}
               </Badge>
             ))}
           </div>
