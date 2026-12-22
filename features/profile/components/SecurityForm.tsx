@@ -15,15 +15,42 @@ import {
   Label,
 } from "@/components/ui";
 
+import { useAuth } from "@/features/auth";
 import { useChangePassword } from "@/features/profile/api/hooks/useChangePassword";
 import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
 import {
   changePasswordFormSchema,
   type ChangePasswordFormValues,
 } from "@/features/profile/validation/password.schema";
+import { ApiClientError } from "@/shared/api";
+
+function getPasswordErrorMessage(error: unknown): string {
+  if (!(error instanceof ApiClientError)) {
+    return PROFILE_TEXT.error.generic;
+  }
+
+  if (error.status === 401) {
+    return PROFILE_TEXT.error.incorrectCurrentPassword;
+  }
+
+  if (error.status === 409) {
+    const message = error.message.toLowerCase();
+
+    if (message.includes("already been used")) {
+      return PROFILE_TEXT.error.passwordAlreadyUsed;
+    }
+
+    if (message.includes("expired")) {
+      return PROFILE_TEXT.error.passwordResetExpired;
+    }
+  }
+
+  return PROFILE_TEXT.error.generic;
+}
 
 export function SecurityForm() {
   const router = useRouter();
+  const { user, setUser } = useAuth();
   const { changePassword } = useChangePassword();
 
   const {
@@ -41,16 +68,29 @@ export function SecurityForm() {
   });
 
   async function onSubmit(data: ChangePasswordFormValues) {
-    await changePassword({
-      currentPassword: data.currentPassword,
-      newPassword: data.newPassword,
-    });
+    try {
+      await changePassword({
+        currentPassword: data.currentPassword,
+        newPassword: data.newPassword,
+      });
 
-    reset();
+      if (user) {
+        setUser({
+          ...user,
+          mustChangePassword: false,
+          passwordResetExpired: false,
+        });
+      }
 
-    toast.success(PROFILE_TEXT.toast.passwordChanged);
+      reset();
 
-    router.replace("/profile");
+      toast.success(PROFILE_TEXT.toast.passwordChanged);
+
+      router.replace("/profile");
+      router.refresh();
+    } catch (error) {
+      toast.error(getPasswordErrorMessage(error));
+    }
   }
 
   return (
