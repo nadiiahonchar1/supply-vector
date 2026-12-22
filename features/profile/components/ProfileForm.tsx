@@ -5,7 +5,15 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import toast from "react-hot-toast";
 
-import { Button, Input, Label } from "@/components/ui";
+import {
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
+  Label,
+} from "@/components/ui";
 
 import { useAuth } from "@/features/auth";
 import { useUpdateProfile } from "@/features/profile/api/hooks/useUpdateProfile";
@@ -77,58 +85,79 @@ export function ProfileForm() {
   }
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
-      <div className="space-y-2">
-        <Label htmlFor="profile-first-name">
-          {PROFILE_TEXT.profile.firstName}
-        </Label>
+    <Card>
+      <CardHeader>
+        <CardTitle>{PROFILE_TEXT.edit.title}</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          {PROFILE_TEXT.edit.description}
+        </p>
+      </CardHeader>
 
-        <Input
-          id="profile-first-name"
-          autoComplete="given-name"
-          aria-invalid={Boolean(errors.first_name)}
-          aria-describedby={
-            errors.first_name ? "profile-first-name-error" : undefined
-          }
-          {...register("first_name")}
-        />
+      <CardContent>
+        <form
+          onSubmit={handleSubmit(onSubmit)}
+          className="space-y-5"
+          noValidate
+        >
+          <div className="space-y-2">
+            <Label htmlFor="profile-first-name">
+              {PROFILE_TEXT.profile.firstName}
+            </Label>
 
-        {errors.first_name?.message && (
-          <p id="profile-first-name-error" className="text-sm text-destructive">
-            {errors.first_name.message}
-          </p>
-        )}
-      </div>
+            <Input
+              id="profile-first-name"
+              autoComplete="given-name"
+              aria-invalid={Boolean(errors.first_name)}
+              aria-describedby={
+                errors.first_name ? "profile-first-name-error" : undefined
+              }
+              {...register("first_name")}
+            />
 
-      <div className="space-y-2">
-        <Label htmlFor="profile-last-name">
-          {PROFILE_TEXT.profile.lastName}
-        </Label>
+            {errors.first_name?.message && (
+              <p
+                id="profile-first-name-error"
+                className="text-sm text-destructive"
+              >
+                {errors.first_name.message}
+              </p>
+            )}
+          </div>
 
-        <Input
-          id="profile-last-name"
-          autoComplete="family-name"
-          aria-invalid={Boolean(errors.last_name)}
-          aria-describedby={
-            errors.last_name ? "profile-last-name-error" : undefined
-          }
-          {...register("last_name")}
-        />
+          <div className="space-y-2">
+            <Label htmlFor="profile-last-name">
+              {PROFILE_TEXT.profile.lastName}
+            </Label>
 
-        {errors.last_name?.message && (
-          <p id="profile-last-name-error" className="text-sm text-destructive">
-            {errors.last_name.message}
-          </p>
-        )}
-      </div>
+            <Input
+              id="profile-last-name"
+              autoComplete="family-name"
+              aria-invalid={Boolean(errors.last_name)}
+              aria-describedby={
+                errors.last_name ? "profile-last-name-error" : undefined
+              }
+              {...register("last_name")}
+            />
 
-      <div className="flex justify-end">
-        <Button type="submit" disabled={isSubmitting}>
-          {isSubmitting
-            ? PROFILE_TEXT.edit.submitting
-            : PROFILE_TEXT.edit.submit}
-        </Button>
-      </div>
-    </form>
+            {errors.last_name?.message && (
+              <p
+                id="profile-last-name-error"
+                className="text-sm text-destructive"
+              >
+                {errors.last_name.message}
+              </p>
+            )}
+          </div>
+
+          <div className="flex justify-end">
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting
+                ? PROFILE_TEXT.edit.submitting
+                : PROFILE_TEXT.edit.submit}
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
