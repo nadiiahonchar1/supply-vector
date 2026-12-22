@@ -1,3 +1,4 @@
+import { MIN_PASSWORD_LENGTH } from "@/shared/constants";
 export const PROFILE_TEXT = {
   title: "Обліковий запис",
 
@@ -31,7 +32,7 @@ export const PROFILE_TEXT = {
 
   schema: {
     current_password: "Введіть поточний пароль",
-    length: "Пароль повинен містити мінімум 8 символів",
+    length: `Пароль повинен містити мінімум ${MIN_PASSWORD_LENGTH} символів`,
     comfirm_password: "Підтвердіть пароль",
     not_confirm_password: "Паролі не співпадають",
     first_name_min: "Ім'я повинно містити щонайменше 2 символи.",
@@ -44,7 +45,7 @@ export const PROFILE_TEXT = {
     not_found: "Користувача не знайдено",
     wrong: "Поточний пароль неправильний",
     not_new: "Новий пароль повинен відрізнятися від поточного",
-    in_top_five: "Не можна використовувати один із останніх 5 паролів",
+    in_top_five: "Не можна повторно використовувати раніше використаний пароль",
   },
 
   saving: "Збереження...",
