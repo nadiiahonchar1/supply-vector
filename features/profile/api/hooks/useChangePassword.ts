@@ -1,15 +1,15 @@
 "use client";
 
-import { ProfileApi } from "@/features/profile/api/profile.api";
+import { useMutation } from "@tanstack/react-query";
 
-import type { ChangePasswordInput } from "@/shared/types";
+import { profileApi } from "@/features/profile/api/profile.api";
 
 export function useChangePassword() {
-  async function changePassword(data: ChangePasswordInput) {
-    return ProfileApi.changePassword(data);
-  }
+  const mutation = useMutation({
+    mutationFn: profileApi.changePassword,
+  });
 
   return {
-    changePassword,
+    changePassword: mutation.mutateAsync,
   };
 }

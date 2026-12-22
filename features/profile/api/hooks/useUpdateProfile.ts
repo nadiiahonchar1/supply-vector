@@ -1,15 +1,15 @@
 "use client";
 
-import { ProfileApi } from "@/features/profile/api/profile.api";
+import { useMutation } from "@tanstack/react-query";
 
-import type { CurrentUser, UpdateProfileInput } from "@/shared/types";
+import { profileApi } from "@/features/profile/api/profile.api";
 
 export function useUpdateProfile() {
-  async function updateProfile(data: UpdateProfileInput): Promise<CurrentUser> {
-    return ProfileApi.updateProfile(data);
-  }
+  const mutation = useMutation({
+    mutationFn: profileApi.updateProfile,
+  });
 
   return {
-    updateProfile,
+    updateProfile: mutation.mutateAsync,
   };
 }

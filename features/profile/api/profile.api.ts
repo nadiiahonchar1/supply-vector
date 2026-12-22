@@ -1,16 +1,12 @@
 import { apiClient } from "@/shared/api";
 
 import type {
-  CurrentUser,
   UpdateProfileInput,
   ChangePasswordInput,
+  CurrentUser,
 } from "@/shared/types";
 
-export const ProfileApi = {
-  getProfile(): Promise<CurrentUser> {
-    return apiClient.get<CurrentUser>("/api/profile");
-  },
-
+export const profileApi = {
   updateProfile(data: UpdateProfileInput): Promise<CurrentUser> {
     return apiClient.patch<CurrentUser>("/api/profile", data);
   },
