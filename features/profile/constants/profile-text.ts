@@ -1,54 +1,74 @@
 import { MIN_PASSWORD_LENGTH } from "@/shared/constants";
-export const PROFILE_TEXT = {
-  title: "Обліковий запис",
 
-  table: {
-    first_name: "Ім'я",
-    last_name: "Прізвище",
-    email: "Email",
-    role: "Роль",
-    status: "Статус",
-    user_id: "Ідентифікатор користувача",
+export const PROFILE_TEXT = {
+  page: {
+    title: "Обліковий запис",
+    description: "Перегляд і налаштування особистого облікового запису",
   },
 
-  status: {
+  profile: {
+    title: "Особиста інформація",
+    firstName: "Ім'я",
+    lastName: "Прізвище",
+    email: "Електронна пошта",
+    role: "Ролі",
+    status: "Статус",
+    userId: "Ідентифікатор користувача",
     active: "Активний",
     inactive: "Неактивний",
   },
 
-  security_dialog: {
-    current_password: "Діючий пароль",
-    new_password: "Новий пароль",
-    confirm_password: "Повторіть новий пароль",
-    change: "Змінити пароль",
-    force_change_notice:
-      "Це ваш перший вхід із тимчасовим паролем. Будь ласка, встановіть новий пароль, щоб продовжити.",
+  edit: {
+    title: "Особисті дані",
+    description: "Оновлення імені та прізвища",
+    submit: "Зберегти зміни",
+    submitting: "Збереження...",
   },
 
-  toast_masages: {
-    success: "Профіль оновлено",
-    succes_change: "Парось змінено",
+  password: {
+    title: "Безпека облікового запису",
+    description: "Зміна пароля для входу в систему",
+    current: "Поточний пароль",
+    new: "Новий пароль",
+    confirm: "Підтвердження нового пароля",
+    submit: "Змінити пароль",
+    submitting: "Зміна пароля...",
+    forceChangeNotice:
+      "Ви увійшли з тимчасовим паролем. Для продовження роботи необхідно встановити новий пароль.",
+    minimumLength: `Пароль повинен містити щонайменше ${MIN_PASSWORD_LENGTH} символів.`,
   },
 
-  schema: {
-    current_password: "Введіть поточний пароль",
-    length: `Пароль повинен містити мінімум ${MIN_PASSWORD_LENGTH} символів`,
-    comfirm_password: "Підтвердіть пароль",
-    not_confirm_password: "Паролі не співпадають",
-    first_name_min: "Ім'я повинно містити щонайменше 2 символи.",
-    last_name_min: "Прізвище повинно містити щонайменше 2 символи.",
-    first_name_max: "Ім'я має містити менше ніж 50 символів.",
-    last_name_max: "Прізвище має містити менше ніж 50 символів.",
+  validation: {
+    firstNameRequired: "Введіть ім'я.",
+    firstNameMin: "Ім'я повинно містити щонайменше 2 символи.",
+    firstNameMax: "Ім'я не може містити більше ніж 50 символів.",
+    lastNameRequired: "Введіть прізвище.",
+    lastNameMin: "Прізвище повинно містити щонайменше 2 символи.",
+    lastNameMax: "Прізвище не може містити більше ніж 50 символів.",
+    currentPasswordRequired: "Введіть поточний пароль.",
+    newPasswordRequired: "Введіть новий пароль.",
+    confirmPasswordRequired: "Підтвердіть новий пароль.",
+    passwordsDoNotMatch: "Паролі не співпадають.",
+  },
+
+  toast: {
+    profileUpdated: "Особисті дані успішно оновлено.",
+    passwordChanged: "Пароль успішно змінено.",
   },
 
   error: {
-    not_found: "Користувача не знайдено",
-    wrong: "Поточний пароль неправильний",
-    not_new: "Новий пароль повинен відрізнятися від поточного",
-    in_top_five: "Не можна повторно використовувати раніше використаний пароль",
+    profileNotFound: "Профіль користувача не знайдено.",
+    incorrectCurrentPassword: "Поточний пароль неправильний.",
+    passwordMustBeDifferent: "Новий пароль повинен відрізнятися від поточного.",
+    passwordAlreadyUsed:
+      "Не можна повторно використовувати раніше використаний пароль.",
+    passwordResetExpired:
+      "Термін дії тимчасового пароля закінчився. Зверніться до адміністратора.",
+    generic: "Не вдалося виконати операцію. Спробуйте ще раз.",
   },
 
-  saving: "Збереження...",
-  changed: "Зберегти зміни",
-  loading: "Завантаження...",
+  common: {
+    loading: "Завантаження...",
+    cancel: "Скасувати",
+  },
 } as const;
