@@ -1,4 +1,4 @@
-import { apiClient } from "@/lib/api-client";
+import { apiClient } from "@/shared/api";
 
 import type { AuthSession, LoginInput, LoginResponse } from "@/shared/types";
 
