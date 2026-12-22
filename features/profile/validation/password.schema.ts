@@ -1,26 +1,26 @@
 import { z } from "zod";
-import { PROFILE_TEXT } from "@/features/profile";
+
+import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
 import { MIN_PASSWORD_LENGTH } from "@/shared/constants";
 
 export const changePasswordFormSchema = z
   .object({
-    currentPassword: z.string().min(1, PROFILE_TEXT.schema.current_password),
+    currentPassword: z
+      .string()
+      .min(1, PROFILE_TEXT.validation.currentPasswordRequired),
 
     newPassword: z
       .string()
-      .min(MIN_PASSWORD_LENGTH, PROFILE_TEXT.schema.length),
+      .min(1, PROFILE_TEXT.validation.newPasswordRequired)
+      .min(MIN_PASSWORD_LENGTH, PROFILE_TEXT.password.minimumLength),
 
-    confirmPassword: z.string().min(1, PROFILE_TEXT.schema.comfirm_password),
+    confirmPassword: z
+      .string()
+      .min(1, PROFILE_TEXT.validation.confirmPasswordRequired),
   })
   .refine((data) => data.newPassword === data.confirmPassword, {
     path: ["confirmPassword"],
-    message: PROFILE_TEXT.schema.not_confirm_password,
+    message: PROFILE_TEXT.validation.passwordsDoNotMatch,
   });
-
-export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1, PROFILE_TEXT.schema.current_password),
-
-  newPassword: z.string().min(MIN_PASSWORD_LENGTH, PROFILE_TEXT.schema.length),
-});
 
 export type ChangePasswordFormValues = z.infer<typeof changePasswordFormSchema>;
