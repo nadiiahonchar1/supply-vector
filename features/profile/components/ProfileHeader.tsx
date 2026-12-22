@@ -2,9 +2,17 @@ import { Avatar, AvatarFallback, Badge } from "@/components/ui";
 
 import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
 import type { Profile } from "@/features/profile/types";
+import type { Role } from "@/shared/types";
 
 type ProfileHeaderProps = {
   profile: Profile;
+};
+
+const ROLE_NAMES: Record<Role, string> = {
+  superadmin: PROFILE_TEXT.roles.superadmin,
+  admin: PROFILE_TEXT.roles.admin,
+  manager: PROFILE_TEXT.roles.manager,
+  operator: PROFILE_TEXT.roles.operator,
 };
 
 function getInitials(firstName: string, lastName: string): string {
@@ -12,8 +20,6 @@ function getInitials(firstName: string, lastName: string): string {
 }
 
 export function ProfileHeader({ profile }: ProfileHeaderProps) {
-  const roleNames: Record<string, string> = PROFILE_TEXT.roles;
-
   return (
     <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-5">
       <Avatar className="size-16 shrink-0 sm:size-20">
@@ -23,9 +29,9 @@ export function ProfileHeader({ profile }: ProfileHeaderProps) {
       </Avatar>
 
       <div className="min-w-0 space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+        <h2 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
           {profile.first_name} {profile.last_name}
-        </h1>
+        </h2>
 
         <p className="break-all text-sm text-muted-foreground">
           {profile.email}
@@ -34,7 +40,7 @@ export function ProfileHeader({ profile }: ProfileHeaderProps) {
         <div className="flex flex-wrap gap-2">
           {profile.roles.map((role) => (
             <Badge key={role} variant="secondary">
-              {roleNames[role] ?? role}
+              {ROLE_NAMES[role]}
             </Badge>
           ))}
         </div>
