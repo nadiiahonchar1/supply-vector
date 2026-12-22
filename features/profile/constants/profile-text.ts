@@ -18,6 +18,13 @@ export const PROFILE_TEXT = {
     inactive: "Неактивний",
   },
 
+  roles: {
+    superadmin: "Суперадміністратор",
+    admin: "Адміністратор",
+    manager: "Менеджер",
+    operator: "Оператор",
+  },
+
   edit: {
     title: "Особисті дані",
     description: "Оновлення імені та прізвища",
