@@ -4,14 +4,15 @@ import { useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import toast from "react-hot-toast";
+
+import { Button, Input, Label } from "@/components/ui";
 import { useAuth } from "@/features/auth";
 import {
-  useUpdateProfile,
   PROFILE_TEXT,
   updateProfileSchema,
+  useUpdateProfile,
 } from "@/features/profile";
-
-import type { UpdateProfileInput } from "@/features/profile";
+import type { UpdateProfileFormValues } from "@/features/profile/validation";
 
 export function ProfileForm() {
   const { user, setUser } = useAuth();
@@ -22,7 +23,7 @@ export function ProfileForm() {
     handleSubmit,
     reset,
     formState: { errors, isSubmitting },
-  } = useForm<UpdateProfileInput>({
+  } = useForm<UpdateProfileFormValues>({
     resolver: zodResolver(updateProfileSchema),
     defaultValues: {
       first_name: "",
@@ -39,7 +40,7 @@ export function ProfileForm() {
     });
   }, [user, reset]);
 
-  async function onSubmit(data: UpdateProfileInput) {
+  async function onSubmit(data: UpdateProfileFormValues) {
     const updatedUser = await updateProfile(data);
 
     if (user) {
@@ -50,56 +51,70 @@ export function ProfileForm() {
       });
     }
 
-    toast.success(PROFILE_TEXT.toast_masages.success);
+    toast.success(PROFILE_TEXT.toast.profileUpdated);
   }
 
   if (!user) {
-    return <div>{PROFILE_TEXT.loading}</div>;
+    return (
+      <p className="text-sm text-muted-foreground" role="status">
+        {PROFILE_TEXT.common.loading}
+      </p>
+    );
   }
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-      <div>
-        <label className="mb-2 block text-sm font-medium">
-          {PROFILE_TEXT.table.first_name}
-        </label>
+    <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
+      <div className="space-y-2">
+        <Label htmlFor="profile-first-name">
+          {PROFILE_TEXT.profile.firstName}
+        </Label>
 
-        <input
+        <Input
+          id="profile-first-name"
+          autoComplete="given-name"
+          aria-invalid={Boolean(errors.first_name)}
+          aria-describedby={
+            errors.first_name ? "profile-first-name-error" : undefined
+          }
           {...register("first_name")}
-          className="w-full rounded-md border p-2"
         />
 
-        {errors.first_name && (
-          <p className="mt-1 text-sm text-red-500">
+        {errors.first_name?.message && (
+          <p id="profile-first-name-error" className="text-sm text-destructive">
             {errors.first_name.message}
           </p>
         )}
       </div>
 
-      <div>
-        <label className="mb-2 block text-sm font-medium">
-          {PROFILE_TEXT.table.last_name}
-        </label>
+      <div className="space-y-2">
+        <Label htmlFor="profile-last-name">
+          {PROFILE_TEXT.profile.lastName}
+        </Label>
 
-        <input
+        <Input
+          id="profile-last-name"
+          autoComplete="family-name"
+          aria-invalid={Boolean(errors.last_name)}
+          aria-describedby={
+            errors.last_name ? "profile-last-name-error" : undefined
+          }
           {...register("last_name")}
-          className="w-full rounded-md border p-2"
         />
 
-        {errors.last_name && (
-          <p className="mt-1 text-sm text-red-500">
+        {errors.last_name?.message && (
+          <p id="profile-last-name-error" className="text-sm text-destructive">
             {errors.last_name.message}
           </p>
         )}
       </div>
 
-      <button
-        type="submit"
-        disabled={isSubmitting}
-        className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50"
-      >
-        {isSubmitting ? PROFILE_TEXT.saving : PROFILE_TEXT.changed}
-      </button>
+      <div className="flex justify-end">
+        <Button type="submit" disabled={isSubmitting}>
+          {isSubmitting
+            ? PROFILE_TEXT.edit.submitting
+            : PROFILE_TEXT.edit.submit}
+        </Button>
+      </div>
     </form>
   );
 }
