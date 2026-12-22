@@ -1,9 +1,8 @@
-import {
-  ProfileForm,
-  ProfileHeader,
-  ProfileInfoCard,
-  SecurityForm,
-} from "@/features/profile/components";
+import { ProfileForm } from "./ProfileForm";
+import { ProfileHeader } from "./ProfileHeader";
+import { ProfileInfoCard } from "./ProfileInfoCard";
+import { SecurityForm } from "./SecurityForm";
+
 import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
 import type { Profile } from "@/features/profile/types";
 
@@ -17,11 +16,21 @@ export function ProfilePage({
   forcePasswordChange = false,
 }: ProfilePageProps) {
   return (
-    <div className="space-y-8">
+    <main className="space-y-8">
+      <div className="space-y-2">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
+          {PROFILE_TEXT.page.title}
+        </h1>
+
+        <p className="text-sm text-muted-foreground">
+          {PROFILE_TEXT.page.description}
+        </p>
+      </div>
+
       {forcePasswordChange && (
         <div
           role="alert"
-          className="rounded-lg border border-accent bg-accent/20 p-4 text-sm text-foreground"
+          className="rounded-lg border border-accent bg-accent/20 p-4 text-sm text-accent-foreground"
         >
           {PROFILE_TEXT.password.forceChangeNotice}
         </div>
@@ -39,6 +48,6 @@ export function ProfilePage({
           <SecurityForm />
         </div>
       </div>
-    </div>
+    </main>
   );
 }
