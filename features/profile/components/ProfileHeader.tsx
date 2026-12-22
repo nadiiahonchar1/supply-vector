@@ -1,32 +1,44 @@
-"use client";
-
 import { Avatar, AvatarFallback, Badge } from "@/components/ui";
-import { getUserInitials } from "@/lib/utils";
 
-import type { Profile } from "@/features/profile";
+import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
+import type { Profile } from "@/features/profile/types";
 
 type ProfileHeaderProps = {
   profile: Profile;
 };
 
+function getInitials(firstName: string, lastName: string): string {
+  return `${firstName.trim().charAt(0)}${lastName.trim().charAt(0)}`.toUpperCase();
+}
+
 export function ProfileHeader({ profile }: ProfileHeaderProps) {
+  const roleNames: Record<string, string> = PROFILE_TEXT.roles;
+
   return (
-    <div className="mb-8 flex items-center gap-6">
-      <Avatar className="h-20 w-20">
-        <AvatarFallback className="text-xl">
-          {getUserInitials(profile)}
+    <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-5">
+      <Avatar className="size-16 shrink-0 sm:size-20">
+        <AvatarFallback className="text-lg font-semibold sm:text-xl">
+          {getInitials(profile.first_name, profile.last_name)}
         </AvatarFallback>
       </Avatar>
 
-      <div className="space-y-2">
-        <h1 className="text-3xl font-bold">
+      <div className="min-w-0 space-y-2">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground sm:text-3xl">
           {profile.first_name} {profile.last_name}
         </h1>
 
-        <p className="text-muted-foreground">{profile.email}</p>
+        <p className="break-all text-sm text-muted-foreground">
+          {profile.email}
+        </p>
 
-        <Badge variant="secondary">{profile.roles.join(", ")}</Badge>
+        <div className="flex flex-wrap gap-2">
+          {profile.roles.map((role) => (
+            <Badge key={role} variant="secondary">
+              {roleNames[role] ?? role}
+            </Badge>
+          ))}
+        </div>
       </div>
-    </div>
+    </header>
   );
 }
