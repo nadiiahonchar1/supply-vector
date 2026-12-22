@@ -1,11 +1,11 @@
 "use client";
 
-import { ProfileApi } from "@/features/profile";
+import { ProfileApi } from "@/features/profile/api/profile.api";
 
-import type { Profile, UpdateProfileInput } from "@/features/profile";
+import type { CurrentUser, UpdateProfileInput } from "@/shared/types";
 
 export function useUpdateProfile() {
-  async function updateProfile(data: UpdateProfileInput): Promise<Profile> {
+  async function updateProfile(data: UpdateProfileInput): Promise<CurrentUser> {
     return ProfileApi.updateProfile(data);
   }
 
