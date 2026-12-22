@@ -1,12 +1,12 @@
-"use client";
-
+import type { ReactNode } from "react";
 import { usePathname } from "next/navigation";
 
 import { SidebarInset, SidebarProvider } from "@/components/ui";
-import { AppHeader, AppSidebar } from "@/features/app-shell";
+import { AppHeader } from "./components/AppHeader";
+import { AppSidebar } from "./components/AppSidebar";
 
 type AppShellProps = {
-  children: React.ReactNode;
+  children: ReactNode;
 };
 
 export function AppShell({ children }: AppShellProps) {
