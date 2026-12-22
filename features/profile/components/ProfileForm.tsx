@@ -6,11 +6,23 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import toast from "react-hot-toast";
 
 import { Button, Input, Label } from "@/components/ui";
+
 import { useAuth } from "@/features/auth";
 import { useUpdateProfile } from "@/features/profile/api/hooks/useUpdateProfile";
 import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
-import { updateProfileSchema } from "@/features/profile/validation/profile.schema";
-import type { UpdateProfileFormValues } from "@/features/profile/validation/profile.schema";
+import {
+  updateProfileSchema,
+  type UpdateProfileFormValues,
+} from "@/features/profile/validation/profile.schema";
+import { ApiClientError } from "@/shared/api";
+
+function getProfileErrorMessage(error: unknown): string {
+  if (error instanceof ApiClientError && error.status === 404) {
+    return PROFILE_TEXT.error.profileNotFound;
+  }
+
+  return PROFILE_TEXT.error.generic;
+}
 
 export function ProfileForm() {
   const { user, setUser } = useAuth();
@@ -39,17 +51,21 @@ export function ProfileForm() {
   }, [user, reset]);
 
   async function onSubmit(data: UpdateProfileFormValues) {
-    const updatedUser = await updateProfile(data);
+    try {
+      const updatedUser = await updateProfile(data);
 
-    if (user) {
-      setUser({
-        ...user,
-        first_name: updatedUser.first_name,
-        last_name: updatedUser.last_name,
-      });
+      if (user) {
+        setUser({
+          ...user,
+          first_name: updatedUser.first_name,
+          last_name: updatedUser.last_name,
+        });
+      }
+
+      toast.success(PROFILE_TEXT.toast.profileUpdated);
+    } catch (error) {
+      toast.error(getProfileErrorMessage(error));
     }
-
-    toast.success(PROFILE_TEXT.toast.profileUpdated);
   }
 
   if (!user) {
