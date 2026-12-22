@@ -1,5 +1,3 @@
-export { ProfileApi } from "./api/profile.api";
-
 export { useChangePassword, useUpdateProfile } from "./api/hooks";
 
 export {

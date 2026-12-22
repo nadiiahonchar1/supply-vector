@@ -2,17 +2,9 @@ import { Avatar, AvatarFallback, Badge } from "@/components/ui";
 
 import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
 import type { Profile } from "@/features/profile/types";
-import type { Role } from "@/shared/types";
 
 type ProfileHeaderProps = {
   profile: Profile;
-};
-
-const ROLE_NAMES: Record<Role, string> = {
-  superadmin: PROFILE_TEXT.roles.superadmin,
-  admin: PROFILE_TEXT.roles.admin,
-  manager: PROFILE_TEXT.roles.manager,
-  operator: PROFILE_TEXT.roles.operator,
 };
 
 function getInitials(firstName: string, lastName: string): string {
@@ -40,7 +32,7 @@ export function ProfileHeader({ profile }: ProfileHeaderProps) {
         <div className="flex flex-wrap gap-2">
           {profile.roles.map((role) => (
             <Badge key={role} variant="secondary">
-              {ROLE_NAMES[role]}
+              {PROFILE_TEXT.roles[role]}
             </Badge>
           ))}
         </div>

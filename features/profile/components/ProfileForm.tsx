@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { useForm } from "react-hook-form";
+import { useRouter } from "next/navigation";
 import { zodResolver } from "@hookform/resolvers/zod";
 import toast from "react-hot-toast";
 
@@ -35,6 +36,7 @@ function getProfileErrorMessage(error: unknown): string {
 export function ProfileForm() {
   const { user, setUser } = useAuth();
   const { updateProfile } = useUpdateProfile();
+  const router = useRouter();
 
   const {
     register,
@@ -71,6 +73,7 @@ export function ProfileForm() {
       }
 
       toast.success(PROFILE_TEXT.toast.profileUpdated);
+      router.refresh();
     } catch (error) {
       toast.error(getProfileErrorMessage(error));
     }
