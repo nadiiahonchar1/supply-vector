@@ -1,14 +1,11 @@
-"use client";
-
 import {
+  ProfileForm,
   ProfileHeader,
   ProfileInfoCard,
-  ProfileForm,
   SecurityForm,
-  PROFILE_TEXT,
-} from "@/features/profile";
-
-import type { Profile } from "@/features/profile";
+} from "@/features/profile/components";
+import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
+import type { Profile } from "@/features/profile/types";
 
 type ProfilePageProps = {
   profile: Profile;
@@ -22,19 +19,23 @@ export function ProfilePage({
   return (
     <div className="space-y-8">
       {forcePasswordChange && (
-        <div className="rounded-md border border-yellow-500/50 bg-yellow-50 p-4 text-sm text-yellow-900">
-          {PROFILE_TEXT.security_dialog.force_change_notice}
+        <div
+          role="alert"
+          className="rounded-lg border border-accent bg-accent/20 p-4 text-sm text-foreground"
+        >
+          {PROFILE_TEXT.password.forceChangeNotice}
         </div>
       )}
 
       <ProfileHeader profile={profile} />
 
-      <div className="grid gap-8 lg:grid-cols-3">
-        <ProfileInfoCard profile={profile} />
+      <div className="grid gap-6 lg:grid-cols-3">
+        <div className="min-w-0">
+          <ProfileInfoCard profile={profile} />
+        </div>
 
-        <div className="space-y-8 lg:col-span-2">
+        <div className="min-w-0 space-y-6 lg:col-span-2">
           <ProfileForm />
-
           <SecurityForm />
         </div>
       </div>
