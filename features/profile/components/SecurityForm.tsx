@@ -4,13 +4,23 @@ import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import toast from "react-hot-toast";
-import {
-  useChangePassword,
-  changePasswordFormSchema,
-  PROFILE_TEXT,
-} from "@/features/profile";
 
-import type { ChangePasswordFormValues } from "@/features/profile";
+import {
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
+  Label,
+} from "@/components/ui";
+
+import { useChangePassword } from "@/features/profile/api/hooks/useChangePassword";
+import { PROFILE_TEXT } from "@/features/profile/constants/profile-text";
+import {
+  changePasswordFormSchema,
+  type ChangePasswordFormValues,
+} from "@/features/profile/validation/password.schema";
 
 export function SecurityForm() {
   const router = useRouter();
@@ -23,6 +33,11 @@ export function SecurityForm() {
     formState: { errors, isSubmitting },
   } = useForm<ChangePasswordFormValues>({
     resolver: zodResolver(changePasswordFormSchema),
+    defaultValues: {
+      currentPassword: "",
+      newPassword: "",
+      confirmPassword: "",
+    },
   });
 
   async function onSubmit(data: ChangePasswordFormValues) {
@@ -33,60 +48,108 @@ export function SecurityForm() {
 
     reset();
 
-    toast.success(PROFILE_TEXT.toast_masages.succes_change);
+    toast.success(PROFILE_TEXT.toast.passwordChanged);
 
     router.replace("/profile");
   }
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-      <div>
-        <label>{PROFILE_TEXT.security_dialog.current_password}</label>
-
-        <input
-          type="password"
-          {...register("currentPassword")}
-          className="w-full rounded-md border p-2"
-        />
-
-        <p className="text-sm text-red-500">
-          {errors.currentPassword?.message}
+    <Card>
+      <CardHeader>
+        <CardTitle>{PROFILE_TEXT.password.title}</CardTitle>
+        <p className="text-sm text-muted-foreground">
+          {PROFILE_TEXT.password.description}
         </p>
-      </div>
+      </CardHeader>
 
-      <div>
-        <label>{PROFILE_TEXT.security_dialog.new_password}</label>
+      <CardContent>
+        <form
+          onSubmit={handleSubmit(onSubmit)}
+          className="space-y-5"
+          noValidate
+        >
+          <div className="space-y-2">
+            <Label htmlFor="current-password">
+              {PROFILE_TEXT.password.current}
+            </Label>
 
-        <input
-          type="password"
-          {...register("newPassword")}
-          className="w-full rounded-md border p-2"
-        />
+            <Input
+              id="current-password"
+              type="password"
+              autoComplete="current-password"
+              aria-invalid={Boolean(errors.currentPassword)}
+              aria-describedby={
+                errors.currentPassword ? "current-password-error" : undefined
+              }
+              {...register("currentPassword")}
+            />
 
-        <p className="text-sm text-red-500">{errors.newPassword?.message}</p>
-      </div>
+            {errors.currentPassword?.message && (
+              <p
+                id="current-password-error"
+                className="text-sm text-destructive"
+              >
+                {errors.currentPassword.message}
+              </p>
+            )}
+          </div>
 
-      <div>
-        <label>{PROFILE_TEXT.security_dialog.confirm_password}</label>
+          <div className="space-y-2">
+            <Label htmlFor="new-password">{PROFILE_TEXT.password.new}</Label>
 
-        <input
-          type="password"
-          {...register("confirmPassword")}
-          className="w-full rounded-md border p-2"
-        />
+            <Input
+              id="new-password"
+              type="password"
+              autoComplete="new-password"
+              aria-invalid={Boolean(errors.newPassword)}
+              aria-describedby={
+                errors.newPassword ? "new-password-error" : undefined
+              }
+              {...register("newPassword")}
+            />
 
-        <p className="text-sm text-red-500">
-          {errors.confirmPassword?.message}
-        </p>
-      </div>
+            {errors.newPassword?.message && (
+              <p id="new-password-error" className="text-sm text-destructive">
+                {errors.newPassword.message}
+              </p>
+            )}
+          </div>
 
-      <button
-        type="submit"
-        disabled={isSubmitting}
-        className="rounded-md bg-primary px-4 py-2 text-primary-foreground"
-      >
-        {PROFILE_TEXT.security_dialog.change}
-      </button>
-    </form>
+          <div className="space-y-2">
+            <Label htmlFor="confirm-password">
+              {PROFILE_TEXT.password.confirm}
+            </Label>
+
+            <Input
+              id="confirm-password"
+              type="password"
+              autoComplete="new-password"
+              aria-invalid={Boolean(errors.confirmPassword)}
+              aria-describedby={
+                errors.confirmPassword ? "confirm-password-error" : undefined
+              }
+              {...register("confirmPassword")}
+            />
+
+            {errors.confirmPassword?.message && (
+              <p
+                id="confirm-password-error"
+                className="text-sm text-destructive"
+              >
+                {errors.confirmPassword.message}
+              </p>
+            )}
+          </div>
+
+          <div className="flex justify-end">
+            <Button type="submit" disabled={isSubmitting}>
+              {isSubmitting
+                ? PROFILE_TEXT.password.submitting
+                : PROFILE_TEXT.password.submit}
+            </Button>
+          </div>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
