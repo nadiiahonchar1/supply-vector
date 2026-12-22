@@ -9,10 +9,22 @@ export const changePasswordFormSchema = z
       .string()
       .min(1, PROFILE_TEXT.validation.currentPasswordRequired),
 
-    newPassword: z
-      .string()
-      .min(1, PROFILE_TEXT.validation.newPasswordRequired)
-      .min(MIN_PASSWORD_LENGTH, PROFILE_TEXT.password.minimumLength),
+    newPassword: z.string().superRefine((value, ctx) => {
+      if (!value) {
+        ctx.addIssue({
+          code: "custom",
+          message: PROFILE_TEXT.validation.newPasswordRequired,
+        });
+        return;
+      }
+
+      if (value.length < MIN_PASSWORD_LENGTH) {
+        ctx.addIssue({
+          code: "custom",
+          message: PROFILE_TEXT.password.minimumLength,
+        });
+      }
+    }),
 
     confirmPassword: z
       .string()
