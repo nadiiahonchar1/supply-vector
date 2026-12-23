@@ -3,7 +3,10 @@
 import Link from "next/link";
 import { LogOut, User } from "lucide-react";
 
-import { useAuth, useLogout, getRoleLabel, AUTH_TEXT } from "@/features/auth";
+import { useAuth } from "../context/useAuth";
+import { useLogout } from "../api/hooks/useLogout";
+import { AUTH_TEXT } from "../constants/auth-text";
+import { getRoleLabel } from "../constants/role-labels";
 import {
   Avatar,
   AvatarFallback,

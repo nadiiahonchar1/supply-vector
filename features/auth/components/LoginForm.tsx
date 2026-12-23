@@ -13,9 +13,11 @@ import {
   Input,
   Label,
 } from "@/components/ui";
-import { useLogin, loginSchema, AUTH_TEXT } from "@/features/auth";
+import { useLogin } from "../api/hooks/useLogin";
+import { AUTH_TEXT } from "../constants/auth-text";
+import { loginSchema } from "@/shared/validation/auth.schema";
 
-import type { LoginFormData } from "@/features/auth";
+import type { LoginSchemaInput as LoginFormData } from "@/shared/validation/auth.schema";
 
 export function LoginForm() {
   const { login } = useLogin();

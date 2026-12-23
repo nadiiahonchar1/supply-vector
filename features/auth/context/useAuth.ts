@@ -1,7 +1,7 @@
 "use client";
 
 import { useContext } from "react";
-import { AuthContext } from "@/features/auth";
+import { AuthContext } from "./AuthContext";
 
 export function useAuth() {
   const context = useContext(AuthContext);

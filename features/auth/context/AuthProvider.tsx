@@ -2,7 +2,8 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AuthContext, logout } from "@/features/auth";
+import { logout } from "../api/auth.api";
+import { AuthContext } from "./AuthContext";
 import type { AuthSession } from "@/shared/types";
 
 type AuthProviderProps = {
