@@ -16,6 +16,7 @@ import {
 import { useLogin } from "../api/hooks/useLogin";
 import { AUTH_TEXT } from "../constants/auth-text";
 import { loginSchema } from "@/shared/validation/auth.schema";
+import { ApiClientError } from "@/shared/api";
 
 import type { LoginSchemaInput as LoginFormData } from "@/shared/validation/auth.schema";
 
@@ -40,7 +41,12 @@ export function LoginForm() {
     try {
       setServerError("");
       await login(values);
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 0) {
+        setServerError(AUTH_TEXT.error.network);
+        return;
+      }
+
       setServerError(AUTH_TEXT.error.invalid);
     }
   }
