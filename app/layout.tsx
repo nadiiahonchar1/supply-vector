@@ -5,7 +5,9 @@ import "./globals.css";
 
 import { getAuthSession } from "@/lib/auth/server";
 import { AppShell } from "@/features/app-shell";
+import { ConnectionErrorPage } from "@/features/connection-error";
 import { AppProviders } from "@/providers/AppProviders";
+import type { AuthSession } from "@/shared/types";
 
 const inter = Inter({
   variable: "--font-inter",
@@ -24,13 +26,25 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const currentUser = await getAuthSession();
+  let currentUser: AuthSession | null = null;
+  let hasConnectionError = false;
+
+  try {
+    currentUser = await getAuthSession();
+  } catch (error) {
+    console.error("[RootLayout] Failed to load authentication session:", error);
+    hasConnectionError = true;
+  }
 
   return (
     <html lang="uk">
       <body className={`${inter.variable} antialiased`}>
         <AppProviders initialUser={currentUser}>
-          <AppShell>{children}</AppShell>
+          {hasConnectionError ? (
+            <ConnectionErrorPage />
+          ) : (
+            <AppShell>{children}</AppShell>
+          )}
         </AppProviders>
       </body>
     </html>
