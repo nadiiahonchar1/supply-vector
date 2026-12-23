@@ -30,11 +30,9 @@ function createConnectionErrorResponse(req: NextRequest): NextResponse {
   if (isApiRoute(req.nextUrl.pathname)) {
     return NextResponse.json(
       {
-        error: {
-          code: "SERVICE_UNAVAILABLE",
-          message:
-            "Сервіс тимчасово недоступний. Перевірте підключення до мережі та спробуйте ще раз.",
-        },
+        code: "SERVICE_UNAVAILABLE",
+        message:
+          "Сервіс тимчасово недоступний. Перевірте підключення до мережі та спробуйте ще раз.",
       },
       { status: 503 },
     );
