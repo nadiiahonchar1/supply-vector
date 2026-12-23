@@ -2,11 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { authRepository } from "@/lib/auth/auth.repository";
 import { passwordRepository } from "@/lib/auth/password.repository";
+import { SESSION_COOKIE } from "@/shared/constants";
 
 const PUBLIC_PATHS = ["/login", "/api/auth", "/_next", "/favicon.ico"];
 
 export async function proxy(req: NextRequest) {
-  const token = req.cookies.get("session")?.value;
+  const token = req.cookies.get(SESSION_COOKIE)?.value;
   const { pathname } = req.nextUrl;
 
   const isPublic = PUBLIC_PATHS.some(
@@ -21,19 +22,20 @@ export async function proxy(req: NextRequest) {
     return NextResponse.redirect(new URL("/login", req.url));
   }
 
-  const session = token ? await authRepository.getSession(token) : null;
+  const session = await authRepository.getSession(token);
 
   if (!session) {
-    const res = NextResponse.redirect(new URL("/login", req.url));
-    res.cookies.delete("session");
-    return res;
+    const response = NextResponse.redirect(new URL("/login", req.url));
+    response.cookies.delete(SESSION_COOKIE);
+
+    return response;
   }
 
   const isApiRoute = pathname.startsWith("/api");
-  const isChangePasswordPage =
-    pathname === "/change-password" || pathname.startsWith("/change-password/");
+  const isProfilePage =
+    pathname === "/profile" || pathname.startsWith("/profile/");
 
-  if (!isApiRoute && !isChangePasswordPage) {
+  if (!isApiRoute && !isProfilePage) {
     const pendingReset = await passwordRepository.getPendingPasswordReset(
       session.user_id,
     );
@@ -41,7 +43,7 @@ export async function proxy(req: NextRequest) {
     const mustChangePassword = pendingReset !== null;
 
     if (mustChangePassword) {
-      return NextResponse.redirect(new URL("/change-password", req.url));
+      return NextResponse.redirect(new URL("/profile?forceChange=1", req.url));
     }
   }
 
