@@ -14,9 +14,13 @@ type AppShellProps = {
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname();
 
-  const isLoginPage = pathname === "/login" || pathname.startsWith("/login/");
+  const isStandalonePage =
+    pathname === "/login" ||
+    pathname.startsWith("/login/") ||
+    pathname === "/connection-error" ||
+    pathname.startsWith("/connection-error/");
 
-  if (isLoginPage) {
+  if (isStandalonePage) {
     return children;
   }
 
