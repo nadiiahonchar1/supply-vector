@@ -61,7 +61,7 @@ export function LoginForm() {
             <Input
               id="email"
               type="email"
-              placeholder="admin@test.com"
+              placeholder={AUTH_TEXT.dialog.emailPlaceholder}
               autoComplete="email"
               {...register("email")}
             />

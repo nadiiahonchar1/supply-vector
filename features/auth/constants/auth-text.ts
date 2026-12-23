@@ -6,6 +6,7 @@ export const AUTH_TEXT = {
     password: "Пароль",
     submitting: "Вхід...",
     submit: "Увійти",
+    emailPlaceholder: "admin@test.com",
   },
 
   userMenu: {
