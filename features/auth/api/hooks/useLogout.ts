@@ -1,9 +1,9 @@
 "use client";
 
-import { useAuth } from "@/features/auth";
+import { useAuth } from "../../context/useAuth";
 
-export const useLogout = () => {
+export function useLogout() {
   const { logout } = useAuth();
 
   return { logout };
-};
+}

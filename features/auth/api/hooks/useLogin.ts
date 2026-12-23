@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { login } from "@/features/auth";
+import { login } from "../auth.api";
 
 import type { LoginInput } from "@/shared/types";
 
