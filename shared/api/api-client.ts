@@ -21,11 +21,21 @@ async function request<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  const response = await fetch(input, {
-    ...init,
-    credentials: "include",
-    headers,
-  });
+  let response: Response;
+
+  try {
+    response = await fetch(input, {
+      ...init,
+      credentials: "include",
+      headers,
+    });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new ApiClientError("Network request failed", 0);
+    }
+
+    throw error;
+  }
 
   if (!response.ok) {
     const error = await response.json().catch(() => null);
