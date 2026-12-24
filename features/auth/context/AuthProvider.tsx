@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import toast from "react-hot-toast";
 
@@ -18,6 +18,10 @@ type AuthProviderProps = {
 export function AuthProvider({ children, initialUser }: AuthProviderProps) {
   const router = useRouter();
   const [user, setUser] = useState<AuthSession | null>(initialUser);
+
+  // useEffect(() => {
+  //   setUser(initialUser);
+  // }, [initialUser]);
 
   const handleLogout = useCallback(async () => {
     try {
