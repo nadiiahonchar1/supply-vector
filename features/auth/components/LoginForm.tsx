@@ -42,12 +42,20 @@ export function LoginForm() {
       setServerError("");
       await login(values);
     } catch (error) {
-      if (error instanceof ApiClientError && error.status === 0) {
+      if (
+        error instanceof ApiClientError &&
+        (error.status === 0 || error.status >= 500)
+      ) {
         setServerError(AUTH_TEXT.error.network);
         return;
       }
 
-      setServerError(AUTH_TEXT.error.invalid);
+      if (error instanceof ApiClientError && error.status === 401) {
+        setServerError(AUTH_TEXT.error.invalid);
+        return;
+      }
+
+      setServerError(AUTH_TEXT.error.server);
     }
   }
 
@@ -73,7 +81,9 @@ export function LoginForm() {
             />
 
             {errors.email && (
-              <p className="text-sm text-destructive">{errors.email.message}</p>
+              <p className="text-sm text-destructive">
+                {AUTH_TEXT.validation.email}
+              </p>
             )}
           </div>
 
@@ -89,7 +99,7 @@ export function LoginForm() {
 
             {errors.password && (
               <p className="text-sm text-destructive">
-                {errors.password.message}
+                {AUTH_TEXT.validation.password}
               </p>
             )}
           </div>
