@@ -1,7 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { usersApi } from "@/features/users";
 
-import type { CreateUserInput, CreateUserResponse } from "@/features/users";
+import { usersApi } from "../users.api";
+
+import type { CreateUserInput, CreateUserResponse } from "@/shared/types";
 
 export function useCreateUser() {
   const queryClient = useQueryClient();
