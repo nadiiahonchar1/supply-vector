@@ -6,12 +6,17 @@ export const AUTH_TEXT = {
     password: "Пароль",
     submitting: "Вхід...",
     submit: "Увійти",
-    emailPlaceholder: "admin@test.com",
+    emailPlaceholder: "name@example.com",
   },
 
   userMenu: {
     profile: "Профіль",
     logout: "Вийти",
+  },
+
+  validation: {
+    email: "Введіть коректну електронну адресу.",
+    password: "Введіть пароль.",
   },
 
   error: {
@@ -21,5 +26,6 @@ export const AUTH_TEXT = {
     invalid: "Неправильна електронна адреса або пароль",
     network:
       "Немає з'єднання із сервером. Перевірте інтернет і спробуйте ще раз.",
+    server: "Не вдалося виконати вхід. Спробуйте ще раз.",
   },
 } as const;
