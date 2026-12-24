@@ -1,2 +1,2 @@
-export * from "./LoginForm";
+export * from './LoginForm';
 export * from './AuthUserMenu';
