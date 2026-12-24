@@ -24,7 +24,11 @@ export function AppSidebarNav() {
 
         return (
           <SidebarMenuItem key={item.href}>
-            <SidebarMenuButton asChild isActive={isActive}>
+            <SidebarMenuButton
+              asChild
+              isActive={isActive}
+              className="gap-4 px-6 group-data-[collapsible=icon]:mx-auto"
+            >
               <Link href={item.href}>
                 <Icon className="size-4" />
                 <span>{item.title}</span>
