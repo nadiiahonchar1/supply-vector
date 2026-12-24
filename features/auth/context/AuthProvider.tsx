@@ -2,8 +2,12 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import toast from "react-hot-toast";
+
 import { logout } from "../api/auth.api";
 import { AuthContext } from "./AuthContext";
+import { ApiClientError } from "@/shared/api";
+import { AUTH_TEXT } from "../constants/auth-text";
 import type { AuthSession } from "@/shared/types";
 
 type AuthProviderProps = {
@@ -16,7 +20,16 @@ export function AuthProvider({ children, initialUser }: AuthProviderProps) {
   const [user, setUser] = useState<AuthSession | null>(initialUser);
 
   const handleLogout = useCallback(async () => {
-    await logout();
+    try {
+      await logout();
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 0) {
+        toast.error(AUTH_TEXT.error.network);
+        return;
+      }
+
+      throw error;
+    }
 
     setUser(null);
     router.replace("/login");
