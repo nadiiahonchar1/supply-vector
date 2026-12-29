@@ -1,21 +1,18 @@
 "use client";
 
-import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import {
-  Button,
-  Input,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui";
+import { Controller, useForm } from "react-hook-form";
+
+import { Button, Input } from "@/components/ui";
 import { ROLES } from "@/shared/constants";
 import type { Role } from "@/shared/types";
-import { useCreateUser, createUserSchema, USERS_TEXT } from "@/features/users";
+import {
+  createUserSchema,
+  type CreateUserSchemaInput,
+} from "@/shared/validation";
 
-import type { CreateUserInput } from "@/features/users";
+import { useCreateUser } from "../../api/hooks/useCreateUser";
+import { USERS_TEXT } from "../../constants/users-text";
 
 type Props = {
   onSuccess: (temporaryPassword: string) => void;
@@ -29,45 +26,64 @@ const ROLE_OPTIONS = (Object.values(ROLES) as Role[]).map((role) => ({
 export function CreateUserForm({ onSuccess }: Props) {
   const {
     register,
-    handleSubmit,
-    setValue,
-    reset,
     control,
+    handleSubmit,
+    reset,
     formState: { errors },
-  } = useForm<CreateUserInput>({
+  } = useForm<CreateUserSchemaInput>({
     resolver: zodResolver(createUserSchema),
-
     defaultValues: {
       email: "",
       first_name: "",
       last_name: "",
-      role: ROLES.OPERATOR,
+      roles: [ROLES.OPERATOR],
     },
   });
 
   const { mutateAsync, isPending, error } = useCreateUser();
 
-  const role = useWatch({
-    control,
-    name: "role",
-  });
+  const onSubmit = async (data: CreateUserSchemaInput) => {
+    try {
+      const result = await mutateAsync(data);
 
-  const onSubmit = async (data: CreateUserInput) => {
-    const result = await mutateAsync(data);
-
-    reset();
-
-    onSuccess(result.temporaryPassword);
+      reset();
+      onSuccess(result.temporaryPassword);
+    } catch {
+      // The mutation error is displayed below.
+    }
   };
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
       <div className="space-y-2">
-        <label>{USERS_TEXT.table.first_name}</label>
+        <label htmlFor="user-email" className="text-sm font-medium">
+          {USERS_TEXT.table.email}
+        </label>
 
-        <Input {...register("first_name")} />
+        <Input
+          id="user-email"
+          type="email"
+          autoComplete="email"
+          {...register("email")}
+        />
 
-        {errors.first_name && (
+        {errors.email?.message && (
+          <p className="text-sm text-destructive">{errors.email.message}</p>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <label htmlFor="user-first-name" className="text-sm font-medium">
+          {USERS_TEXT.table.first_name}
+        </label>
+
+        <Input
+          id="user-first-name"
+          autoComplete="given-name"
+          {...register("first_name")}
+        />
+
+        {errors.first_name?.message && (
           <p className="text-sm text-destructive">
             {errors.first_name.message}
           </p>
@@ -75,58 +91,66 @@ export function CreateUserForm({ onSuccess }: Props) {
       </div>
 
       <div className="space-y-2">
-        <label>{USERS_TEXT.table.last_name}</label>
+        <label htmlFor="user-last-name" className="text-sm font-medium">
+          {USERS_TEXT.table.last_name}
+        </label>
 
-        <Input {...register("last_name")} />
+        <Input
+          id="user-last-name"
+          autoComplete="family-name"
+          {...register("last_name")}
+        />
 
-        {errors.last_name && (
+        {errors.last_name?.message && (
           <p className="text-sm text-destructive">{errors.last_name.message}</p>
         )}
       </div>
 
-      <div className="space-y-2">
-        <label>{USERS_TEXT.table.email}</label>
+      <fieldset className="space-y-3">
+        <legend className="text-sm font-medium">{USERS_TEXT.table.role}</legend>
 
-        <Input type="email" {...register("email")} />
+        <Controller
+          control={control}
+          name="roles"
+          render={({ field }) => (
+            <div className="space-y-3">
+              {ROLE_OPTIONS.map((role) => (
+                <label
+                  key={role.value}
+                  className="flex cursor-pointer items-center gap-3"
+                >
+                  <input
+                    type="checkbox"
+                    value={role.value}
+                    checked={field.value.includes(role.value)}
+                    onChange={(event) => {
+                      const nextRoles = event.target.checked
+                        ? [...field.value, role.value]
+                        : field.value.filter(
+                            (currentRole) => currentRole !== role.value,
+                          );
 
-        {errors.email && (
-          <p className="text-sm text-destructive">{errors.email.message}</p>
+                      field.onChange(nextRoles);
+                    }}
+                    className="size-4 rounded border-input accent-primary"
+                  />
+
+                  <span className="text-sm">{role.label}</span>
+                </label>
+              ))}
+            </div>
+          )}
+        />
+
+        {errors.roles?.message && (
+          <p className="text-sm text-destructive">{errors.roles.message}</p>
         )}
-      </div>
-
-      <div className="space-y-2">
-        <label>{USERS_TEXT.table.role}</label>
-
-        <Select
-          value={role}
-          onValueChange={(value) =>
-            setValue("role", value as CreateUserInput["role"], {
-              shouldValidate: true,
-            })
-          }
-        >
-          <SelectTrigger>
-            <SelectValue />
-          </SelectTrigger>
-
-          <SelectContent>
-            {ROLE_OPTIONS.map((roleOption) => (
-              <SelectItem key={roleOption.value} value={roleOption.value}>
-                {roleOption.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        {errors.role && (
-          <p className="text-sm text-destructive">{errors.role.message}</p>
-        )}
-      </div>
+      </fieldset>
 
       {error && <p className="text-sm text-destructive">{error.message}</p>}
 
       <Button type="submit" className="w-full" disabled={isPending}>
-        {isPending ? USERS_TEXT.loading : USERS_TEXT.create}
+        {isPending ? USERS_TEXT.creating : USERS_TEXT.create}
       </Button>
     </form>
   );
