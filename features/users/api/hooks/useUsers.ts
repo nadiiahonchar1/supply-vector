@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { usersApi } from "@/features/users";
+
+import { usersApi } from "../users.api";
 
 export function useUsers(page: number) {
   return useQuery({
