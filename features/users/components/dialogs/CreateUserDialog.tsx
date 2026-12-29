@@ -9,43 +9,43 @@ import {
   DialogTitle,
 } from "@/components/ui";
 
-import { USERS_TEXT } from "../../constants/users-text";
 import { CreateUserForm } from "./CreateUserForm";
 import { CreateUserSuccessDialog } from "./CreateUserSuccessDialog";
+import { USERS_TEXT } from "../../constants/users-text";
 
-type Props = {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-};
-
-export function CreateUserDialog({ open, onOpenChange }: Props) {
+export function CreateUserDialog() {
+  const [open, setOpen] = useState(false);
   const [temporaryPassword, setTemporaryPassword] = useState<string | null>(
     null,
   );
 
-  const successOpen = temporaryPassword !== null;
+  function handleSuccess(password: string) {
+    setOpen(false);
+    setTemporaryPassword(password);
+  }
+
+  function handleSuccessDialogChange(nextOpen: boolean) {
+    if (!nextOpen) {
+      setTemporaryPassword(null);
+    }
+  }
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{USERS_TEXT.creating}</DialogTitle>
           </DialogHeader>
 
-          <CreateUserForm
-            onSuccess={(password) => {
-              onOpenChange(false);
-              setTemporaryPassword(password);
-            }}
-          />
+          <CreateUserForm onSuccess={handleSuccess} />
         </DialogContent>
       </Dialog>
 
       <CreateUserSuccessDialog
-        open={successOpen}
-        password={temporaryPassword}
-        onClose={() => setTemporaryPassword(null)}
+        open={temporaryPassword !== null}
+        temporaryPassword={temporaryPassword ?? ""}
+        onOpenChange={handleSuccessDialogChange}
       />
     </>
   );
