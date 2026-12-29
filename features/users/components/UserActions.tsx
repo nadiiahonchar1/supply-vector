@@ -2,6 +2,7 @@
 
 import { MoreHorizontal } from "lucide-react";
 import { useState } from "react";
+
 import {
   Button,
   DropdownMenu,
@@ -10,13 +11,11 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui";
-import {
-  ChangeRoleDialog,
-  ChangeUserStatusDialog,
-  USERS_TEXT,
-} from "@/features/users";
+import type { User } from "@/shared/types";
 
-import type { User } from "../types";
+import { ChangeRoleDialog } from "./dialogs/ChangeRoleDialog";
+import { ChangeUserStatusDialog } from "./dialogs/ChangeUserStatusDialog";
+import { USERS_TEXT } from "../constants/users-text";
 
 type Props = {
   user: User;
