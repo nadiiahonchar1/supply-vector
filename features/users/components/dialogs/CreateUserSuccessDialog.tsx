@@ -12,43 +12,51 @@ import { USERS_TEXT } from "../../constants/users-text";
 
 type Props = {
   open: boolean;
-  password: string | null;
-  onClose: () => void;
+  temporaryPassword: string;
+  onOpenChange: (open: boolean) => void;
 };
 
-export function CreateUserSuccessDialog({ open, password, onClose }: Props) {
-  if (!password) {
-    return null;
+export function CreateUserSuccessDialog({
+  open,
+  temporaryPassword,
+  onOpenChange,
+}: Props) {
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(temporaryPassword);
+    } catch {
+      // Clipboard access may be unavailable.
+    }
   }
 
-  const copyPassword = async () => {
-    await navigator.clipboard.writeText(password);
-  };
-
   return (
-    <Dialog open={open} onOpenChange={onClose}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{USERS_TEXT.success_dialog.success}</DialogTitle>
         </DialogHeader>
 
         <div className="space-y-4">
-          <p>{USERS_TEXT.success_dialog.temporary_password}</p>
-
-          <div className="rounded-md border p-3 font-mono text-lg">
-            {password}
-          </div>
-
           <p className="text-sm text-muted-foreground">
             {USERS_TEXT.success_dialog.message}
           </p>
 
+          <div className="space-y-2">
+            <p className="text-sm font-medium">
+              {USERS_TEXT.success_dialog.temporary_password}
+            </p>
+
+            <div className="rounded-md border bg-muted p-3 font-mono text-sm break-all">
+              {temporaryPassword}
+            </div>
+          </div>
+
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={copyPassword}>
+            <Button type="button" variant="outline" onClick={handleCopy}>
               {USERS_TEXT.success_dialog.copy}
             </Button>
 
-            <Button type="button" onClick={onClose}>
+            <Button type="button" onClick={() => onOpenChange(false)}>
               {USERS_TEXT.success_dialog.close}
             </Button>
           </div>

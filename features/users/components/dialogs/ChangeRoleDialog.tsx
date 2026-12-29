@@ -6,9 +6,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui";
-import { ChangeRoleForm, USERS_TEXT } from "@/features/users";
+import type { User } from "@/shared/types";
 
-import type { User } from "@/features/users";
+import { ChangeRoleForm } from "../forms/ChangeRoleForm";
+import { USERS_TEXT } from "../../constants/users-text";
 
 type Props = {
   user: User;
