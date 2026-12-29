@@ -1,17 +1,17 @@
 "use client";
 
 import { useState } from "react";
+
 import {
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui";
-import {
-  CreateUserForm,
-  CreateUserSuccessDialog,
-  USERS_TEXT,
-} from "@/features/users";
+
+import { USERS_TEXT } from "../../constants/users-text";
+import { CreateUserForm } from "./CreateUserForm";
+import { CreateUserSuccessDialog } from "./CreateUserSuccessDialog";
 
 type Props = {
   open: boolean;
@@ -45,9 +45,7 @@ export function CreateUserDialog({ open, onOpenChange }: Props) {
       <CreateUserSuccessDialog
         open={successOpen}
         password={temporaryPassword}
-        onClose={() => {
-          setTemporaryPassword(null);
-        }}
+        onClose={() => setTemporaryPassword(null)}
       />
     </>
   );
