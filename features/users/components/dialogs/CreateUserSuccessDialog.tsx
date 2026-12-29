@@ -1,13 +1,14 @@
 "use client";
 
 import {
+  Button,
   Dialog,
   DialogContent,
   DialogHeader,
   DialogTitle,
-  Button,
 } from "@/components/ui";
-import { USERS_TEXT } from "@/features/users";
+
+import { USERS_TEXT } from "../../constants/users-text";
 
 type Props = {
   open: boolean;
