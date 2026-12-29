@@ -1,19 +1,19 @@
 "use client";
 
-import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
+import { Controller, useForm } from "react-hook-form";
 import toast from "react-hot-toast";
 
 import { Button } from "@/components/ui";
 import { ROLES } from "@/shared/constants";
-
-import type { Role } from "@/shared/types";
-import type { ChangeUserRolesSchemaInput } from "@/shared/validation";
+import type { Role, User } from "@/shared/types";
+import {
+  changeUserRolesSchema,
+  type ChangeUserRolesSchemaInput,
+} from "@/shared/validation";
 
 import { useChangeRole } from "../../api/hooks/useChangeRole";
 import { USERS_TEXT } from "../../constants/users-text";
-
-import type { User } from "@/shared/types";
 
 type Props = {
   user: User;
@@ -31,11 +31,7 @@ export function ChangeRoleForm({ user, onSuccess }: Props) {
     handleSubmit,
     formState: { errors },
   } = useForm<ChangeUserRolesSchemaInput>({
-    resolver: zodResolver(
-      // The shared schema is the source of truth for role validation.
-      // Imported below through the shared validation barrel.
-      undefined as never,
-    ),
+    resolver: zodResolver(changeUserRolesSchema),
     defaultValues: {
       roles: user.roles,
     },
@@ -67,34 +63,30 @@ export function ChangeRoleForm({ user, onSuccess }: Props) {
           name="roles"
           render={({ field }) => (
             <div className="space-y-3">
-              {ROLE_OPTIONS.map((role) => {
-                const checked = field.value.includes(role.value);
+              {ROLE_OPTIONS.map((role) => (
+                <label
+                  key={role.value}
+                  className="flex cursor-pointer items-center gap-3"
+                >
+                  <input
+                    type="checkbox"
+                    value={role.value}
+                    checked={field.value.includes(role.value)}
+                    onChange={(event) => {
+                      const nextRoles = event.target.checked
+                        ? [...field.value, role.value]
+                        : field.value.filter(
+                            (currentRole) => currentRole !== role.value,
+                          );
 
-                return (
-                  <label
-                    key={role.value}
-                    className="flex cursor-pointer items-center gap-3"
-                  >
-                    <input
-                      type="checkbox"
-                      value={role.value}
-                      checked={checked}
-                      onChange={(event) => {
-                        const nextRoles = event.target.checked
-                          ? [...field.value, role.value]
-                          : field.value.filter(
-                              (currentRole) => currentRole !== role.value,
-                            );
+                      field.onChange(nextRoles);
+                    }}
+                    className="size-4 rounded border-input accent-primary"
+                  />
 
-                        field.onChange(nextRoles);
-                      }}
-                      className="size-4 rounded border-input accent-primary"
-                    />
-
-                    <span className="text-sm">{role.label}</span>
-                  </label>
-                );
-              })}
+                  <span className="text-sm">{role.label}</span>
+                </label>
+              ))}
             </div>
           )}
         />
