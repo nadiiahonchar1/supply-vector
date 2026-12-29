@@ -4,7 +4,7 @@ import toast from "react-hot-toast";
 import { Button } from "@/components/ui";
 import { useUpdateUserStatus, USERS_TEXT } from "@/features/users";
 
-import type { User } from "@/features/users";
+import type { User } from "@/shared/types";
 
 type Props = {
   user: User;

@@ -6,9 +6,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui";
-import { ChangeUserStatusForm, USERS_TEXT } from "@/features/users";
+import type { User } from "@/shared/types";
 
-import type { User } from "@/features/users";
+import { ChangeUserStatusForm } from "../forms/ChangeUserStatusForm";
+import { USERS_TEXT } from "../../constants/users-text";
 
 type Props = {
   user: User;
@@ -19,7 +20,7 @@ type Props = {
 export function ChangeUserStatusDialog({ user, open, onOpenChange }: Props) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>
             {user.is_active
