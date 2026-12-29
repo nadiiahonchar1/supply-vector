@@ -9,18 +9,22 @@ import {
   DialogTitle,
 } from "@/components/ui";
 
+import { USERS_TEXT } from "../../constants/users-text";
 import { CreateUserForm } from "./CreateUserForm";
 import { CreateUserSuccessDialog } from "./CreateUserSuccessDialog";
-import { USERS_TEXT } from "../../constants/users-text";
 
-export function CreateUserDialog() {
-  const [open, setOpen] = useState(false);
+type Props = {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+};
+
+export function CreateUserDialog({ open, onOpenChange }: Props) {
   const [temporaryPassword, setTemporaryPassword] = useState<string | null>(
     null,
   );
 
   function handleSuccess(password: string) {
-    setOpen(false);
+    onOpenChange(false);
     setTemporaryPassword(password);
   }
 
@@ -32,7 +36,7 @@ export function CreateUserDialog() {
 
   return (
     <>
-      <Dialog open={open} onOpenChange={setOpen}>
+      <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>{USERS_TEXT.creating}</DialogTitle>
