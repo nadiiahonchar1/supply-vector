@@ -1,38 +1,38 @@
 "use client";
 
 import { useState } from "react";
-import {
-  useUsers,
-  UsersTable,
-  PaginationBar,
-  USERS_TEXT,
-} from "@/features/users";
+
+import { useUsers } from "../api/hooks/useUsers";
+import { USERS_TEXT } from "../constants/users-text";
+import { PaginationBar } from "./PaginationBar";
+import { UsersTable } from "./UsersTable";
 
 export function UsersContent() {
   const [page, setPage] = useState(1);
 
-  const { data, isLoading, error } = useUsers(page);
+  const { data, isLoading, isError, error } = useUsers(page);
 
   if (isLoading) {
-    return <div>{USERS_TEXT.loading}</div>;
+    return <p>{USERS_TEXT.loading}</p>;
   }
 
-  if (error) {
-    return <div>{USERS_TEXT.error.loading}</div>;
+  if (isError) {
+    return <p role="alert">{error.message || USERS_TEXT.error.loading}</p>;
   }
 
-  if (!data || !data.users.length) {
-    return <div>{USERS_TEXT.error.empty_user}</div>;
+  if (!data?.users.length) {
+    return <p>{USERS_TEXT.error.empty_user}</p>;
   }
 
   return (
-    <>
+    <div className="space-y-4">
       <UsersTable users={data.users} />
+
       <PaginationBar
-        page={page}
+        page={data.page}
         totalPages={data.totalPages}
         onPageChange={setPage}
       />
-    </>
+    </div>
   );
 }
