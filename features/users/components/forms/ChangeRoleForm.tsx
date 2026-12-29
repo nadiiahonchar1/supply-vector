@@ -46,7 +46,7 @@ export function ChangeRoleForm({ user, onSuccess }: Props) {
         roles: data.roles,
       });
 
-      toast.success(USERS_TEXT.success_dialog.success_role);
+      toast.success(USERS_TEXT.success_dialog.success_roles);
       onSuccess();
     } catch {
       // The mutation error is displayed below.
@@ -56,7 +56,9 @@ export function ChangeRoleForm({ user, onSuccess }: Props) {
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
       <fieldset className="space-y-3">
-        <legend className="text-sm font-medium">{USERS_TEXT.table.role}</legend>
+        <legend className="text-sm font-medium">
+          {USERS_TEXT.table.roles}
+        </legend>
 
         <Controller
           control={control}
@@ -99,7 +101,7 @@ export function ChangeRoleForm({ user, onSuccess }: Props) {
       {error && <p className="text-sm text-destructive">{error.message}</p>}
 
       <Button type="submit" className="w-full" disabled={isPending}>
-        {isPending ? USERS_TEXT.loading : USERS_TEXT.actions.change_role}
+        {isPending ? USERS_TEXT.loading : USERS_TEXT.actions.change_roles}
       </Button>
     </form>
   );

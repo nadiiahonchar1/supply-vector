@@ -107,7 +107,9 @@ export function CreateUserForm({ onSuccess }: Props) {
       </div>
 
       <fieldset className="space-y-3">
-        <legend className="text-sm font-medium">{USERS_TEXT.table.role}</legend>
+        <legend className="text-sm font-medium">
+          {USERS_TEXT.table.roles}
+        </legend>
 
         <Controller
           control={control}

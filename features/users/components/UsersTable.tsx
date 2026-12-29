@@ -22,7 +22,7 @@ export function UsersTable({ users }: Props) {
           <TableHead>{USERS_TEXT.table.first_name}</TableHead>
           <TableHead>{USERS_TEXT.table.last_name}</TableHead>
           <TableHead>{USERS_TEXT.table.email}</TableHead>
-          <TableHead>{USERS_TEXT.table.role}</TableHead>
+          <TableHead>{USERS_TEXT.table.roles}</TableHead>
           <TableHead>{USERS_TEXT.table.status}</TableHead>
           <TableHead className="w-[64px] text-right">
             {USERS_TEXT.table.actions}

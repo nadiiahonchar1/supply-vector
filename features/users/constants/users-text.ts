@@ -8,7 +8,7 @@ export const USERS_TEXT = {
     first_name: "Ім'я",
     last_name: "Прізвище",
     email: "Email",
-    role: "Роль",
+    roles: "Ролі",
     status: "Статус",
     actions: "Дії",
   },
@@ -26,8 +26,8 @@ export const USERS_TEXT = {
   },
 
   actions: {
-    change_role: "Змінити роль",
-    assign_stores: "Призначити магазини",
+    change_roles: "Змінити ролі",
+    assign_storage_points: "Призначити точки зберігання",
     activate: "Активувати",
     deactivate: "Деактивувати",
     reset_password: "Скинути пароль",
@@ -44,16 +44,15 @@ export const USERS_TEXT = {
       "Збережіть цей пароль. Після закриття цього вікна він більше не буде доступний.",
     copy: "Скопіювати",
     close: "Закрити",
-    success_role: "Роль користувача успішно змінена",
+    success_roles: "Ролі користувача успішно змінено",
     success_activate: "Користувача успішно активовано",
     success_deactivate: "Користувача успішно деактивовано",
   },
 
   error: {
     loading: "Не вдалося завантажити користувачів.",
-    empty_role: "Роль не знайдена",
     empty_user: "Користувачів не знайдено.",
-    forbidded_permission_create:
+    forbidden_permission_create:
       "Недостатньо прав для створення користувача з цією роллю",
     forbidden_permission_change:
       "Недостатньо прав для зміни статусу цього користувача",
