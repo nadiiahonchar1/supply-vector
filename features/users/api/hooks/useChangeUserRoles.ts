@@ -8,7 +8,7 @@ type ChangeUserRolesVariables = {
   userId: string;
 } & ChangeUserRolesInput;
 
-export function useChangeRole() {
+export function useChangeUserRoles() {
   const queryClient = useQueryClient();
 
   return useMutation<User, Error, ChangeUserRolesVariables>({

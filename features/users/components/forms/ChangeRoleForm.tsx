@@ -12,7 +12,7 @@ import {
   type ChangeUserRolesSchemaInput,
 } from "@/shared/validation";
 
-import { useChangeRole } from "../../api/hooks/useChangeRole";
+import { useChangeUserRoles } from "../../api/hooks/useChangeUserRoles";
 import { USERS_TEXT } from "../../constants/users-text";
 
 type Props = {
@@ -37,7 +37,7 @@ export function ChangeRoleForm({ user, onSuccess }: Props) {
     },
   });
 
-  const { mutateAsync, isPending, error } = useChangeRole();
+  const { mutateAsync, isPending, error } = useChangeUserRoles();
 
   const onSubmit = async (data: ChangeUserRolesSchemaInput) => {
     try {
