@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui";
 import type { Role } from "@/shared/types";
-import { USERS_TEXT } from "@/features/users";
+
+import { USERS_TEXT } from "../constants/users-text";
 
 type Props = {
   role: Role;
