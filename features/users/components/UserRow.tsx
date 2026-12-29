@@ -1,7 +1,9 @@
 import { TableCell, TableRow } from "@/components/ui";
-import { RoleBadge, UserActions, UserStatusBadge } from "@/features/users";
+import type { User } from "@/shared/types";
 
-import type { User } from "@/features/users";
+import { RoleBadge } from "./RoleBadge";
+import { UserActions } from "./UserActions";
+import { UserStatusBadge } from "./UserStatusBadge";
 
 type Props = {
   user: User;
@@ -17,7 +19,11 @@ export function UserRow({ user }: Props) {
       <TableCell>{user.email}</TableCell>
 
       <TableCell>
-        <RoleBadge role={user.role} />
+        <div className="flex flex-wrap gap-1">
+          {user.roles.map((role) => (
+            <RoleBadge key={role} role={role} />
+          ))}
+        </div>
       </TableCell>
 
       <TableCell>
