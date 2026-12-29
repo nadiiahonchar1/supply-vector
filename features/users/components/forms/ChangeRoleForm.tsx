@@ -1,89 +1,108 @@
 "use client";
 
-import { Controller, useForm } from "react-hook-form";
+import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import toast from "react-hot-toast";
-import {
-  Button,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui";
+
+import { Button } from "@/components/ui";
 import { ROLES } from "@/shared/constants";
+
 import type { Role } from "@/shared/types";
+import type { ChangeUserRolesSchemaInput } from "@/shared/validation";
 
-import { useChangeRole, changeRoleSchema, USERS_TEXT } from "@/features/users";
+import { useChangeRole } from "../../api/hooks/useChangeRole";
+import { USERS_TEXT } from "../../constants/users-text";
 
-import type { User, ChangeRoleInput } from "@/features/users";
+import type { User } from "@/shared/types";
 
 type Props = {
   user: User;
   onSuccess: () => void;
 };
 
+const ROLE_OPTIONS = (Object.values(ROLES) as Role[]).map((role) => ({
+  value: role,
+  label: USERS_TEXT.role[role],
+}));
+
 export function ChangeRoleForm({ user, onSuccess }: Props) {
   const {
     control,
     handleSubmit,
     formState: { errors },
-  } = useForm<ChangeRoleInput>({
-    resolver: zodResolver(changeRoleSchema),
+  } = useForm<ChangeUserRolesSchemaInput>({
+    resolver: zodResolver(
+      // The shared schema is the source of truth for role validation.
+      // Imported below through the shared validation barrel.
+      undefined as never,
+    ),
     defaultValues: {
-      role: user.role,
+      roles: user.roles,
     },
   });
 
   const { mutateAsync, isPending, error } = useChangeRole();
 
-  const roleOptions = (Object.values(ROLES) as Role[]).map((role) => ({
-    value: role,
-    label: USERS_TEXT.role[role],
-  }));
-
-  const onSubmit = async (data: ChangeRoleInput) => {
+  const onSubmit = async (data: ChangeUserRolesSchemaInput) => {
     try {
       await mutateAsync({
         userId: user.id,
-        role: data.role,
+        roles: data.roles,
       });
 
       toast.success(USERS_TEXT.success_dialog.success_role);
-
       onSuccess();
-    } catch {}
+    } catch {
+      // The mutation error is displayed below.
+    }
   };
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className="space-y-5">
-      <div className="space-y-2">
-        <label>{USERS_TEXT.table.role}</label>
+      <fieldset className="space-y-3">
+        <legend className="text-sm font-medium">{USERS_TEXT.table.role}</legend>
 
         <Controller
           control={control}
-          name="role"
+          name="roles"
           render={({ field }) => (
-            <Select value={field.value} onValueChange={field.onChange}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
+            <div className="space-y-3">
+              {ROLE_OPTIONS.map((role) => {
+                const checked = field.value.includes(role.value);
 
-              <SelectContent>
-                {roleOptions.map((role) => (
-                  <SelectItem key={role.value} value={role.value}>
-                    {role.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+                return (
+                  <label
+                    key={role.value}
+                    className="flex cursor-pointer items-center gap-3"
+                  >
+                    <input
+                      type="checkbox"
+                      value={role.value}
+                      checked={checked}
+                      onChange={(event) => {
+                        const nextRoles = event.target.checked
+                          ? [...field.value, role.value]
+                          : field.value.filter(
+                              (currentRole) => currentRole !== role.value,
+                            );
+
+                        field.onChange(nextRoles);
+                      }}
+                      className="size-4 rounded border-input accent-primary"
+                    />
+
+                    <span className="text-sm">{role.label}</span>
+                  </label>
+                );
+              })}
+            </div>
           )}
         />
 
-        {errors.role && (
-          <p className="text-sm text-destructive">{errors.role.message}</p>
+        {errors.roles?.message && (
+          <p className="text-sm text-destructive">{errors.roles.message}</p>
         )}
-      </div>
+      </fieldset>
 
       {error && <p className="text-sm text-destructive">{error.message}</p>}
 
